@@ -1,0 +1,9 @@
+temp1_label=edge
+temp2_label=junction
+temp3_label=mem
+temp1_input=32000
+temp2_input=33000
+temp3_input=32000
+power1_average=9000000
+power1_cap=160000000
+fan1_input=0
