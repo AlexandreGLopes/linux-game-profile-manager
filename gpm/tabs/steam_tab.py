@@ -24,8 +24,9 @@ def _icon_button(label, icon, tooltip, cb):
 
 
 class SteamTab:
-    def __init__(self, set_status, extra_collect=None, extra_apply=None):
+    def __init__(self, set_status, extra_collect=None, extra_apply=None, on_vendor=None):
         self.set_status = set_status
+        self.on_vendor = on_vendor or (lambda vendor: None)
         self.extra_collect = extra_collect or (lambda: {})
         self.extra_apply = extra_apply or (lambda data: None)
         self.profile_extra = {}      # chaves desconhecidas do perfil carregado (preservadas ao salvar)
@@ -47,6 +48,7 @@ class SteamTab:
         self._build()
         self.apply_values(new_profile_defaults(self.vendor))
         self._apply_vendor_visibility()
+        self.on_vendor(self.vendor)
         self.refresh_profiles_combo()
         self._detect_gpu_name_async()
 
@@ -198,6 +200,7 @@ class SteamTab:
         self.vendor_mode = combo.get_active_id() or "auto"
         state.set_key("gpu_vendor", self.vendor_mode)
         self._apply_vendor_visibility()
+        self.on_vendor(self.vendor)
         if self.output.get_text():
             self.generate(None)
 

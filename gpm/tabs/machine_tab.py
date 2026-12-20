@@ -12,6 +12,9 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, Gdk
 
+from .amd_panel import AmdPanel
+from .kernel_panel import KernelPanel
+
 
 class MachineTabMixin:
     def build_machine_tab(self):
@@ -42,10 +45,12 @@ class MachineTabMixin:
         return machine_scroll
 
     def build_performance_tab_section(self):
-        performance_frame = Gtk.Frame(label="Energia / Performance")
-        performance_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        performance_box.set_border_width(10)
-        performance_frame.add(performance_box)
+        performance_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        system_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        system_box.set_border_width(8)
+        nvidia_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        nvidia_box.set_border_width(8)
+        performance_box = system_box  # padrão: itens de sistema; os NVIDIA vão explicitamente para nvidia_box
 
         info = Gtk.Label()
         info.set_xalign(0)
@@ -54,7 +59,7 @@ class MachineTabMixin:
             "Use estes botões antes de abrir o jogo e depois restaure ao padrão/anterior. "
             "O PowerMizer usa nvidia-settings e o perfil do sistema usa powerprofilesctl."
         )
-        performance_box.pack_start(info, False, False, 0)
+        nvidia_box.pack_start(info, False, False, 0)
 
         grid = Gtk.Grid()
         grid.set_column_spacing(10)
@@ -73,16 +78,11 @@ class MachineTabMixin:
             "Fallback usado ao restaurar o perfil do sistema se o perfil anterior não tiver sido salvo."
         )
 
-        grid.attach(self.nvidia_gpu_label, 0, 0, 2, 1)
-        grid.attach(Gtk.Label(label="Fallback energia:"), 0, 1, 1, 1)
-        grid.attach(self.default_power_profile_combo, 1, 1, 1, 1)
+        nvidia_box.pack_start(self.nvidia_gpu_label, False, False, 0)
+        grid.attach(Gtk.Label(label="Fallback energia:"), 0, 0, 1, 1)
+        grid.attach(self.default_power_profile_combo, 1, 0, 1, 1)
 
-        performance_box.pack_start(grid, False, False, 0)
-
-        commands_title = Gtk.Label()
-        commands_title.set_markup("<b>Comandos principais</b>")
-        commands_title.set_xalign(0)
-        performance_box.pack_start(commands_title, False, False, 0)
+        system_box.pack_start(grid, False, False, 0)
 
         self.nvidia_performance_command_label = Gtk.Label()
         self.nvidia_performance_command_label.set_xalign(0)
@@ -100,8 +100,8 @@ class MachineTabMixin:
         self.system_restore_command_label.set_xalign(0)
         self.system_restore_command_label.set_selectable(True)
 
-        performance_box.pack_start(self.nvidia_performance_command_label, False, False, 0)
-        performance_box.pack_start(self.nvidia_restore_command_label, False, False, 0)
+        nvidia_box.pack_start(self.nvidia_performance_command_label, False, False, 0)
+        nvidia_box.pack_start(self.nvidia_restore_command_label, False, False, 0)
         performance_box.pack_start(self.system_performance_command_label, False, False, 0)
         performance_box.pack_start(self.system_restore_command_label, False, False, 0)
 
@@ -123,7 +123,7 @@ class MachineTabMixin:
 
         nvidia_buttons_box.pack_start(btn_nvidia_performance, False, False, 0)
         nvidia_buttons_box.pack_start(btn_nvidia_restore, False, False, 0)
-        performance_box.pack_start(nvidia_buttons_box, False, False, 0)
+        nvidia_box.pack_start(nvidia_buttons_box, False, False, 0)
 
         system_buttons_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
 
@@ -146,7 +146,7 @@ class MachineTabMixin:
         display_title = Gtk.Label()
         display_title.set_markup("<b>NVIDIA Display / VSync / PRIME</b>")
         display_title.set_xalign(0)
-        performance_box.pack_start(display_title, False, False, 8)
+        nvidia_box.pack_start(display_title, False, False, 8)
 
         display_info = Gtk.Label()
         display_info.set_xalign(0)
@@ -155,13 +155,13 @@ class MachineTabMixin:
             "Estes botões só funcionam quando a sessão está em PRIME NVIDIA completo "
             "e existe um alvo screen da NVIDIA. Em On-Demand, a Intel controla a tela, então o app bloqueia estes comandos."
         )
-        performance_box.pack_start(display_info, False, False, 0)
+        nvidia_box.pack_start(display_info, False, False, 0)
 
         self.nvidia_screen_label = Gtk.Label(label="NVIDIA screen: ainda não verificado")
         self.nvidia_screen_label.set_xalign(0)
         self.nvidia_screen_label.set_selectable(True)
         self.nvidia_screen_label.set_line_wrap(True)
-        performance_box.pack_start(self.nvidia_screen_label, False, False, 0)
+        nvidia_box.pack_start(self.nvidia_screen_label, False, False, 0)
 
         self.nvidia_vblank_command_label = Gtk.Label(label='nvidia-settings -a "[screen NVIDIA]/SyncToVBlank=0"')
         self.nvidia_vblank_command_label.set_xalign(0)
@@ -169,8 +169,8 @@ class MachineTabMixin:
         self.nvidia_flipping_command_label = Gtk.Label(label='nvidia-settings -a "[screen NVIDIA]/AllowFlipping=1"')
         self.nvidia_flipping_command_label.set_xalign(0)
         self.nvidia_flipping_command_label.set_selectable(True)
-        performance_box.pack_start(self.nvidia_vblank_command_label, False, False, 0)
-        performance_box.pack_start(self.nvidia_flipping_command_label, False, False, 0)
+        nvidia_box.pack_start(self.nvidia_vblank_command_label, False, False, 0)
+        nvidia_box.pack_start(self.nvidia_flipping_command_label, False, False, 0)
 
         nvidia_display_buttons_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
 
@@ -217,9 +217,38 @@ class MachineTabMixin:
         nvidia_display_buttons_box.pack_start(btn_nvidia_vblank_restore, False, False, 0)
         nvidia_display_buttons_box.pack_start(btn_nvidia_flipping_on, False, False, 0)
         nvidia_display_buttons_box.pack_start(btn_nvidia_flipping_restore, False, False, 0)
-        performance_box.pack_start(nvidia_display_buttons_box, False, False, 0)
+        nvidia_box.pack_start(nvidia_display_buttons_box, False, False, 0)
 
+        self.nvidia_expander = self._expander("NVIDIA", nvidia_box)
+        self.system_expander = self._expander("Sistema (energia)", system_box, expanded=True)
+        self.amd_panel = AmdPanel(self.status_label.set_text, self.set_machine_output)
+        self.amd_expander = self._expander("AMD", self.amd_panel.widget, expanded=True)
+        self.kernel_panel = KernelPanel(
+            self.status_label.set_text, self.set_machine_output,
+            lambda: self.monitors.monitors if hasattr(self, "monitors") else [])
+        self.kernel_expander = self._expander("Kernel / sistema para jogos", self.kernel_panel.widget, expanded=True)
+        for e in (self.amd_expander, self.nvidia_expander, self.system_expander, self.kernel_expander):
+            performance_frame.pack_start(e, False, False, 0)
         return performance_frame
+
+    def _expander(self, title, child, expanded=False):
+        exp = Gtk.Expander()
+        lbl = Gtk.Label()
+        lbl.set_markup(f'<span weight="bold" size="large">{title}</span>')
+        exp.set_label_widget(lbl)
+        exp.add(child)
+        exp.set_expanded(expanded)
+        return exp
+
+    def update_machine_vendor(self, vendor):
+        """Mostra o painel do fabricante ativo (AMD ou NVIDIA/híbrido)."""
+        from ..hardware import active_vendors
+        act = active_vendors(vendor)
+        for exp, key in ((self.amd_expander, "amd"), (self.nvidia_expander, "nvidia")):
+            exp.set_visible(key in act)
+            exp.set_no_show_all(key not in act)
+            if key in act:
+                exp.show_all()
 
     def get_machine_state_path(self):
         config_dir = Path.home() / ".config" / "game-profile-manager"

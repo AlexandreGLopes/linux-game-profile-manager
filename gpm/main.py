@@ -34,11 +34,13 @@ class App(MachineTabMixin, Gtk.Window):
             set_status=self.status_label.set_text,
             extra_collect=self._collect_machine_fields,
             extra_apply=self._apply_machine_fields,
+            on_vendor=self.update_machine_vendor,
         )
         self.notebook.append_page(self.steam.widget, Gtk.Label(label="Steam"))
         self.notebook.append_page(machine_tab, Gtk.Label(label="Máquina"))
         self.monitors = MonitorsTab(set_status=self.status_label.set_text)
         self.notebook.append_page(self.monitors.widget, Gtk.Label(label="Monitores"))
+        self.monitors.listeners.append(lambda _m: self.kernel_panel.refresh())
 
     # campos de perfil que vivem na aba Máquina (compatibilidade com a v1.8)
     def _collect_machine_fields(self):

@@ -9,7 +9,7 @@ DESKTOP_DIR="$HOME/.local/share/applications"
 
 echo "Instalando dependências..."
 sudo apt update
-sudo apt install -y python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0
+sudo apt install -y python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 pkexec
 
 echo "Criando pastas..."
 mkdir -p "$INSTALL_DIR"
@@ -22,6 +22,10 @@ chmod +x "$INSTALL_DIR/app.py"
 rm -rf "$INSTALL_DIR/gpm"
 cp -r gpm "$INSTALL_DIR/gpm"
 find "$INSTALL_DIR/gpm" -name __pycache__ -type d -prune -exec rm -rf {} +
+
+echo "Instalando helper root (AMD/ntsync) em /usr/local/libexec..."
+sudo install -d -m 0755 /usr/local/libexec
+sudo install -m 0755 -o root -g root helpers/gpm-amd-helper /usr/local/libexec/gpm-amd-helper
 
 echo "Criando lançador..."
 cat > "$BIN_DIR/$APP_ID" <<EOF

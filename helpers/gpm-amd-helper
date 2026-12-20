@@ -1,0 +1,119 @@
+#!/usr/bin/python3
+"""Helper root mínimo do Game Profile Manager (executado via pkexec).
+
+Uso:
+  gpm-amd-helper set <cardN> <attr> <valor> [<attr> <valor> ...]
+  gpm-amd-helper modprobe-ntsync
+  gpm-amd-helper ntsync-boot on|off
+
+Allowlist rígida: qualquer outra coisa sai com código 2. Sem shell, sem interpolação.
+Códigos: 0 ok, 2 argumento inválido, 3 card inválido/não-AMD, 4 falha ao escrever.
+"""
+import os
+import re
+import subprocess
+import sys
+
+SYSFS_DRM = "/sys/class/drm"
+MODULES_CONF = "/etc/modules-load.d/ntsync.conf"
+MODPROBE = "/usr/sbin/modprobe"
+
+LEVELS = {"auto", "low", "high", "manual", "profile_standard", "profile_min_sclk",
+          "profile_min_mclk", "profile_peak"}
+
+
+def _valid_level(v):
+    return v in LEVELS
+
+
+def _valid_profile(v):
+    return re.fullmatch(r"[0-9]{1,2}", v) is not None and 0 <= int(v) <= 15
+
+
+ATTRS = {
+    "power_dpm_force_performance_level": _valid_level,
+    "pp_power_profile_mode": _valid_profile,
+}
+
+
+def fail(code, msg):
+    print(msg, file=sys.stderr)
+    return code
+
+
+def validate_set(args):
+    """Retorna (card, [(attr, valor)...]) ou levanta ValueError."""
+    if len(args) < 3 or (len(args) - 1) % 2 != 0:
+        raise ValueError("uso: set <card> <attr> <valor> [...]")
+    card = args[0]
+    if not re.fullmatch(r"card[0-9]+", card):
+        raise ValueError("card inválido")
+    pairs = []
+    for i in range(1, len(args), 2):
+        attr, value = args[i], args[i + 1]
+        if attr not in ATTRS:
+            raise ValueError(f"atributo não permitido: {attr}")
+        if not ATTRS[attr](value):
+            raise ValueError(f"valor inválido para {attr}: {value}")
+        pairs.append((attr, value))
+    return card, pairs
+
+
+def cmd_set(args, root=SYSFS_DRM):
+    try:
+        card, pairs = validate_set(args)
+    except ValueError as exc:
+        return fail(2, str(exc))
+    dev = os.path.join(root, card, "device")
+    try:
+        with open(os.path.join(dev, "vendor")) as fh:
+            if fh.read().strip().lower() != "0x1002":
+                return fail(3, "o card não é AMD")
+    except OSError:
+        return fail(3, "card inexistente")
+    for attr, value in pairs:
+        try:
+            with open(os.path.join(dev, attr), "w") as fh:
+                fh.write(value + "\n")
+        except OSError as exc:
+            return fail(4, f"falha ao escrever {attr}={value}: {exc.strerror} (errno {exc.errno})")
+    return 0
+
+
+def cmd_modprobe_ntsync():
+    res = subprocess.run([MODPROBE, "ntsync"], capture_output=True, text=True)
+    if res.returncode != 0:
+        return fail(4, res.stderr.strip() or "modprobe ntsync falhou")
+    return 0
+
+
+def cmd_ntsync_boot(mode, path=MODULES_CONF):
+    try:
+        if mode == "on":
+            with open(path, "w") as fh:
+                fh.write("ntsync\n")
+        elif mode == "off":
+            if os.path.exists(path):
+                os.remove(path)
+        else:
+            return fail(2, "use on|off")
+    except OSError as exc:
+        return fail(4, str(exc))
+    return 0
+
+
+def main(argv):
+    if len(argv) < 2:
+        return fail(2, __doc__)
+    cmd, rest = argv[1], argv[2:]
+    if cmd == "set":
+        return cmd_set(rest)
+    if cmd == "modprobe-ntsync" and not rest:
+        return cmd_modprobe_ntsync()
+    if cmd == "ntsync-boot" and len(rest) == 1:
+        return cmd_ntsync_boot(rest[0])
+    return fail(2, "comando inválido")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
