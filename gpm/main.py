@@ -5,6 +5,7 @@ from gi.repository import Gtk
 
 from .tabs.machine_tab import MachineTabMixin
 from .tabs.monitors_tab import MonitorsTab
+from .tabs.diagnostics_tab import DiagnosticsTab
 from .tabs.steam_tab import SteamTab
 from .tabs.tools_tab import ToolsTab
 from .tools import deps
@@ -45,6 +46,13 @@ class App(MachineTabMixin, Gtk.Window):
         self.monitors = MonitorsTab(set_status=self.status_label.set_text)
         self.notebook.append_page(self.monitors.widget, Gtk.Label(label="Monitores"))
         self.monitors.listeners.append(lambda _m: self.kernel_panel.refresh())
+        self.diag = DiagnosticsTab(
+            set_status=self.status_label.set_text,
+            context=lambda: {"get_monitors": lambda: self.monitors.monitors,
+                             "get_profile": (lambda prof=self.steam.collect(): prof),
+                             "mangohud_dir": None})
+        self.notebook.append_page(self.diag.widget, Gtk.Label(label="Diagnóstico"))
+        self.monitors.listeners.append(self.diag.on_monitors_changed)
         self.tools = ToolsTab(set_status=self.status_label.set_text)
         self.tools_page = self.notebook.append_page(self.tools.widget, Gtk.Label(label="Ferramentas"))
         self._maybe_show_tools_bar()

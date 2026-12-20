@@ -1,0 +1,191 @@
+"""Coletores de sistema (CPU, PSI, memória, disco): só leem arquivos pequenos do /proc e /sys."""
+import glob
+import re
+import time
+from pathlib import Path
+
+from ...sysinfo import read
+from .base import Collector
+
+SECTOR = 512
+_DISK_RE = re.compile(r"^(nvme\d+n\d+|sd[a-z]+|vd[a-z]+|mmcblk\d+|xvd[a-z]+)$")
+
+
+# ---------------------------------------------------------------- parsers puros
+def parse_proc_stat(text):
+    """-> {'cpu': (busy, total), 'cpu0': (busy, total), ...} em jiffies."""
+    out = {}
+    for line in text.splitlines():
+        if not line.startswith("cpu"):
+            continue
+        parts = line.split()
+        vals = [int(x) for x in parts[1:9]]
+        idle = vals[3] + vals[4]
+        total = sum(vals)
+        out[parts[0]] = (total - idle, total)
+    return out
+
+
+def cpu_percent(prev, cur):
+    """prev/cur: (busy, total) -> % (0-100)."""
+    dt = cur[1] - prev[1]
+    return 0.0 if dt <= 0 else 100.0 * (cur[0] - prev[0]) / dt
+
+
+def parse_psi(text):
+    """'some avg10=0.00 avg60=...\nfull avg10=...' -> {'some': {'avg10': x,...}, 'full': {...}}."""
+    out = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        out[parts[0]] = {k: float(v) for k, v in (p.split("=") for p in parts[1:] if "=" in p)}
+    return out
+
+
+def parse_meminfo(text):
+    return {m.group(1): int(m.group(2)) for m in re.finditer(r"^(\w+(?:\(\w+\))?):\s+(\d+)", text, re.M)}
+
+
+def parse_vmstat(text):
+    out = {}
+    for line in text.splitlines():
+        k, _, v = line.partition(" ")
+        if v.strip().isdigit():
+            out[k] = int(v)
+    return out
+
+
+VM_KEYS = ("pgmajfault", "pswpin", "pswpout", "compact_stall", "thp_fault_alloc")
+
+
+def vm_counters(vm):
+    d = {k: vm.get(k, 0) for k in VM_KEYS}
+    d["allocstall"] = sum(v for k, v in vm.items() if k.startswith("allocstall"))
+    return d
+
+
+def parse_diskstats(text):
+    """-> {dispositivo: (setores_lidos, setores_escritos)} só de discos inteiros."""
+    out = {}
+    for line in text.splitlines():
+        f = line.split()
+        if len(f) >= 10 and _DISK_RE.match(f[2]):
+            out[f[2]] = (int(f[5]), int(f[9]))
+    return out
+
+
+# ---------------------------------------------------------------- coletores
+class CpuCollector(Collector):
+    src = "cpu"
+
+    def setup(self):
+        self.interval = self.th.cpu_interval
+        self.prev = parse_proc_stat(read("/proc/stat"))
+        self.freq_hist = []
+        self.tctl_path = None
+        for h in glob.glob("/sys/class/hwmon/hwmon*"):
+            if read(f"{h}/name") == "k10temp":
+                self.tctl_path = f"{h}/temp1_input"
+        self.max_khz = int(read("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq", "0") or 0)
+
+    def tick(self):
+        cur = parse_proc_stat(read("/proc/stat"))
+        cores = {k: cpu_percent(self.prev[k], cur[k]) for k in cur if k != "cpu" and k in self.prev}
+        total = cpu_percent(self.prev["cpu"], cur["cpu"]) if "cpu" in cur and "cpu" in self.prev else 0
+        self.prev = cur
+        freqs = []
+        for name in cores:
+            v = read(f"/sys/devices/system/cpu/{name}/cpufreq/scaling_cur_freq")
+            if v.isdigit():
+                freqs.append(int(v))
+        mean_mhz = sum(freqs) / len(freqs) / 1000 if freqs else 0
+        temp = None
+        if self.tctl_path:
+            v = read(self.tctl_path)
+            temp = int(v) / 1000 if v.isdigit() else None
+        busiest = max(cores, key=cores.get) if cores else None
+        values = {"total_pct": round(total, 1), "max_core_pct": round(cores[busiest], 1) if busiest else 0,
+                  "max_core": busiest or "", "mean_mhz": round(mean_mhz)}
+        if temp is not None:
+            values["tctl_c"] = temp
+        self.sample(values)
+
+        if busiest and cores[busiest] >= self.th.cpu_core_pct:
+            self.warn("core100", f"{busiest} a {cores[busiest]:.0f}% (thread principal possivelmente travada)",
+                      {"core": busiest})
+        if temp is not None and temp > self.th.cpu_temp_c:
+            self.warn("tctl", f"CPU Tctl {temp:.0f}°C (> {self.th.cpu_temp_c:.0f}°C)")
+        self.freq_hist = (self.freq_hist + [mean_mhz])[-20:]
+        if mean_mhz and total > 40 and mean_mhz < 0.75 * max(self.freq_hist):
+            self.warn("freqdrop", f"queda de frequência da CPU: {mean_mhz:.0f} MHz (pico recente {max(self.freq_hist):.0f})")
+
+
+class PsiCollector(Collector):
+    src = "psi"
+
+    def setup(self):
+        self.interval = self.th.psi_interval
+        if not Path("/proc/pressure/cpu").exists():
+            raise RuntimeError("/proc/pressure indisponível neste kernel")
+
+    def tick(self):
+        values = {}
+        limits = {"memory": self.th.psi_memory, "io": self.th.psi_io, "cpu": self.th.psi_cpu}
+        for res, limit in limits.items():
+            psi = parse_psi(read(f"/proc/pressure/{res}"))
+            some = psi.get("some", {}).get("avg10", 0.0)
+            values[f"{res}_some_avg10"] = some
+            if "full" in psi:
+                values[f"{res}_full_avg10"] = psi["full"].get("avg10", 0.0)
+            if some > limit:
+                self.warn(res, f"pressão de {res}: some avg10={some:.1f}% (> {limit:g}%)", {"avg10": some}, cooldown=15)
+        self.sample(values)
+
+
+class MemoryCollector(Collector):
+    src = "mem"
+
+    def setup(self):
+        self.interval = self.th.mem_interval
+        self.prev = vm_counters(parse_vmstat(read("/proc/vmstat")))
+        self.prev_t = time.monotonic()
+
+    def tick(self):
+        now = time.monotonic()
+        cur = vm_counters(parse_vmstat(read("/proc/vmstat")))
+        dt = max(now - self.prev_t, 1e-3)
+        rate = {k: (cur[k] - self.prev[k]) / dt for k in cur}
+        self.prev, self.prev_t = cur, now
+        mi = parse_meminfo(read("/proc/meminfo"))
+        values = {"avail_mb": mi.get("MemAvailable", 0) // 1024, "swap_free_mb": mi.get("SwapFree", 0) // 1024}
+        values.update({f"{k}_s": round(v, 1) for k, v in rate.items()})
+        self.sample(values)
+        if rate["pgmajfault"] > self.th.majfault_s:
+            self.warn("majfault", f"pico de major faults: {rate['pgmajfault']:.0f}/s", {"rate": rate["pgmajfault"]})
+        swap = rate["pswpin"] + rate["pswpout"]
+        if swap > self.th.swap_pages_s:
+            self.warn("swap", f"atividade de swap: {swap:.0f} páginas/s", {"rate": swap})
+        if rate["compact_stall"] > 0 or rate["allocstall"] > 0:
+            self.warn("compact", "compaction/allocation stall de memória detectado",
+                      {"compact_stall_s": rate["compact_stall"], "allocstall_s": rate["allocstall"]})
+
+
+class DiskCollector(Collector):
+    src = "disk"
+
+    def setup(self):
+        self.interval = self.th.disk_interval
+        self.prev = parse_diskstats(read("/proc/diskstats"))
+        self.prev_t = time.monotonic()
+
+    def tick(self):
+        now = time.monotonic()
+        cur = parse_diskstats(read("/proc/diskstats"))
+        dt = max(now - self.prev_t, 1e-3)
+        rd = sum(cur[d][0] - self.prev.get(d, cur[d])[0] for d in cur) * SECTOR / dt / 1e6
+        wr = sum(cur[d][1] - self.prev.get(d, cur[d])[1] for d in cur) * SECTOR / dt / 1e6
+        self.prev, self.prev_t = cur, now
+        self.sample({"read_mb_s": round(rd, 1), "write_mb_s": round(wr, 1)})
+        if rd > self.th.disk_read_mb_s:
+            self.warn("diskread", f"leitura de disco alta: {rd:.0f} MB/s", {"mb_s": rd})

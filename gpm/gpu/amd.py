@@ -76,3 +76,58 @@ def run_helper(args, timeout=120):
     if res.returncode in (126, 127):
         return False, "Autenticação cancelada ou negada."
     return False, (res.stderr.strip() or f"Helper retornou código {res.returncode}.")
+
+
+class FastReader:
+    """Leitura leve para o coletor (4 Hz): caminhos resolvidos uma vez; o perfil de energia é relido a cada ~2 s."""
+
+    def __init__(self, card, drm_root="/sys/class/drm"):
+        self.d = f"{drm_root}/{card}/device"
+        hw = sorted(glob.glob(f"{self.d}/hwmon/hwmon*"))
+        self.h = hw[0] if hw else None
+        self.temp_labels = {}
+        if self.h:
+            for n in (1, 2, 3):
+                label = read(f"{self.h}/temp{n}_label")
+                if label:
+                    self.temp_labels[label] = f"{self.h}/temp{n}_input"
+        self._n = 0
+        self._profile = ""
+        self._level = ""
+        self._slow = {}
+
+    @staticmethod
+    def _int(path):
+        v = read(path)
+        return int(v) if v.isdigit() else None
+
+    def read(self):
+        """sclk/busy/VRAM/GTT a cada chamada; mclk/temps/potência ~1 Hz; nível/perfil ~0,5 Hz."""
+        d = self.d
+        n = self._n
+        self._n += 1
+        if n % 8 == 0:
+            profs = parse_power_profiles(read(f"{d}/pp_power_profile_mode"))
+            self._profile = next((nm for _i, nm, a in profs if a), "")
+            self._level = read(f"{d}/power_dpm_force_performance_level")
+        if n % 4 == 0:
+            self._slow = {"mclk": parse_dpm_clock(read(f"{d}/pp_dpm_mclk")), "temps": {}, "power": None, "power_cap": None}
+            for label, path in self.temp_labels.items():
+                v = self._int(path)
+                if v is not None:
+                    self._slow["temps"][label] = v / 1000
+            if self.h:
+                p, c = self._int(f"{self.h}/power1_average"), self._int(f"{self.h}/power1_cap")
+                self._slow["power"] = p / 1e6 if p is not None else None
+                self._slow["power_cap"] = c / 1e6 if c is not None else None
+        out = {
+            "level": self._level,
+            "sclk": parse_dpm_clock(read(f"{d}/pp_dpm_sclk")),
+            "busy": read(f"{d}/gpu_busy_percent"),
+            "vram_used": self._int(f"{d}/mem_info_vram_used"),
+            "vram_total": self._int(f"{d}/mem_info_vram_total"),
+            "gtt_used": self._int(f"{d}/mem_info_gtt_used"),
+            "profile": self._profile,
+        }
+        out.update(self._slow)
+        return out

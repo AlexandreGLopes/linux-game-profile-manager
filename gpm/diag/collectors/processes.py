@@ -1,0 +1,179 @@
+"""Coletores de processos: externos (g), processo do jogo (h) e detecção do jogo."""
+import os
+import time
+from pathlib import Path
+
+from ...sysinfo import read
+from .base import Collector
+
+CLK_TCK = os.sysconf("SC_CLK_TCK")
+WINE_NOISE = {"services.exe", "winedevice.exe", "explorer.exe", "plugplay.exe", "svchost.exe", "rpcss.exe",
+              "conhost.exe", "start.exe", "tabtip.exe", "wineserver", "reaper", "steam.exe", "winedbg.exe",
+              "crashhandler.exe", "steamwebhelper.exe", "pressure-vessel"}
+SELF_PID = os.getpid()
+
+
+def parse_stat(text):
+    """/proc/<pid>/stat -> dict(comm, state, ppid, utime, stime, threads, majflt) ou None."""
+    try:
+        l, r = text.index("("), text.rindex(")")
+    except ValueError:
+        return None
+    comm = text[l + 1:r]
+    f = text[r + 2:].split()
+    try:
+        return {"comm": comm, "state": f[0], "ppid": int(f[1]), "majflt": int(f[9]),
+                "utime": int(f[11]), "stime": int(f[12]), "threads": int(f[17])}
+    except (IndexError, ValueError):
+        return None
+
+
+def fast_ticks(text):
+    """(comm, utime+stime) de /proc/<pid>/stat sem montar dict. None se inválido."""
+    head, sep, tail = text.rpartition(")")
+    if not sep:
+        return None
+    f = tail.split(None, 13)
+    try:
+        return head[head.index("(") + 1:], int(f[11]) + int(f[12])
+    except (IndexError, ValueError):
+        return None
+
+
+def list_pids(proc="/proc"):
+    return [int(p) for p in os.listdir(proc) if p.isdigit()]
+
+
+def proc_env_has(pid, key, proc="/proc"):
+    try:
+        data = Path(f"{proc}/{pid}/environ").read_bytes()
+    except OSError:
+        return False
+    return key.encode() + b"=" in data
+
+
+def find_game_pids(proc="/proc"):
+    """-> (pid_preferido_ou_None, {pids da árvore do jogo}). Procura STEAM_COMPAT_APP_ID no environ."""
+    tree, best, best_score = set(), None, -1
+    for pid in list_pids(proc):
+        if pid == SELF_PID or not proc_env_has(pid, "STEAM_COMPAT_APP_ID", proc):
+            continue
+        tree.add(pid)
+        st = parse_stat(read(f"{proc}/{pid}/stat"))
+        if not st:
+            continue
+        try:
+            cmd = Path(f"{proc}/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            cmd = ""
+        exe = [t for t in cmd.replace("\\", "/").split() if t.lower().endswith(".exe")]
+        name = st["comm"].lower()
+        if name in WINE_NOISE or not (exe or name.endswith(".exe")):
+            continue
+        score = st["utime"] + st["stime"]
+        if score >= best_score:
+            best, best_score = pid, score
+    return best, tree
+
+
+class GameDetector(Collector):
+    """Reavalia a cada 5 s e publica session.game_pid / session.game_tree / session.game_name."""
+    src = "game"
+    interval = 5.0
+
+    def tick(self):
+        if self.session.game_override is not None:
+            self.session.game_pid = self.session.game_override
+            return
+        pid, tree = find_game_pids()
+        self.session.game_tree = tree
+        if pid != self.session.game_pid:
+            self.session.game_pid = pid
+            if pid:
+                st = parse_stat(read(f"/proc/{pid}/stat")) or {}
+                self.session.game_name = st.get("comm", "?")
+                self.info(f"jogo detectado: {self.session.game_name} (pid {pid})", {"pid": pid})
+            else:
+                self.session.game_name = None
+
+
+class GameProcessCollector(Collector):
+    src = "game"
+
+    def setup(self):
+        self.interval = self.th.game_interval
+        self.prev = None
+
+    def tick(self):
+        pid = self.session.game_pid
+        if not pid:
+            self.prev = None
+            return
+        now = time.monotonic()
+        st = parse_stat(read(f"/proc/{pid}/stat"))
+        if not st:
+            self.prev = None
+            return
+        status = read(f"/proc/{pid}/status")
+        kv = {}
+        for line in status.splitlines():
+            k, _, v = line.partition(":")
+            kv[k] = v.strip()
+        io = {}
+        for line in read(f"/proc/{pid}/io").splitlines():
+            k, _, v = line.partition(":")
+            if v.strip().isdigit():
+                io[k] = int(v)
+        ticks = st["utime"] + st["stime"]
+        values = {"threads": st["threads"], "majflt": st["majflt"], "io_read_bytes": io.get("read_bytes", 0),
+                  "rss_mb": int(kv.get("VmRSS", "0 kB").split()[0]) // 1024,
+                  "nonvol_ctxt": int(kv.get("nonvoluntary_ctxt_switches", "0") or 0)}
+        if self.prev:
+            dt = max(now - self.prev[0], 1e-3)
+            values["cpu_pct"] = round(100 * (ticks - self.prev[1]) / CLK_TCK / dt, 1)
+        self.prev = (now, ticks)
+        self.sample(values)
+
+
+class ExternalProcessCollector(Collector):
+    src = "proc"
+
+    def setup(self):
+        self.interval = self.th.proc_interval
+        self.prev = {}
+        self.prev_t = time.monotonic()
+
+    def tick(self):
+        now = time.monotonic()
+        dt = max(now - self.prev_t, 1e-3)
+        cur, usage = {}, []
+        game = self.session.game_tree or set()
+        for pid in list_pids():
+            try:
+                with open(f"/proc/{pid}/stat") as fh:
+                    parsed = fast_ticks(fh.read())
+            except OSError:
+                continue
+            if not parsed:
+                continue
+            comm, ticks = parsed
+            cur[pid] = ticks
+            prev = self.prev.get(pid)
+            if prev is not None and ticks != prev and pid != SELF_PID and pid not in game:
+                usage.append((100 * (ticks - prev) / CLK_TCK / dt, pid, comm))
+        self.prev, self.prev_t = cur, now
+        usage.sort(reverse=True)
+        self.sample({"top_name": usage[0][2] if usage else "", "top_pct": round(usage[0][0], 1) if usage else 0,
+                     "fossilize_pct": round(sum(p for p, _i, c in usage if c.startswith("fossilize")), 1)})
+        thr = self.th.external_cpu_pct
+        if usage and usage[0][0] > thr:
+            top = ", ".join(f"{c} {p:.0f}%" for p, _i, c in usage[:5] if p > 5)
+            self.warn("external", f"processos fora do jogo usando CPU: {top}",
+                      {"top": [(c, round(p, 1)) for p, _i, c in usage[:5]]})
+        fos = [(p, c) for p, _i, c in usage if c.startswith("fossilize") and p > 1]
+        if fos:
+            self.warn("fossilize", f"Steam compilando shaders em segundo plano (fossilize_replay {sum(p for p, _ in fos):.0f}% CPU)",
+                      {"pct": sum(p for p, _ in fos)}, cooldown=15)
+        for p, _i, c in usage:
+            if c in ("steam", "steamwebhelper") and p > 20:
+                self.warn("steam", f"processo {c} com CPU alta ({p:.0f}%)", cooldown=15)

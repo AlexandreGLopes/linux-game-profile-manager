@@ -1,0 +1,117 @@
+"""Snapshot do sistema (início e fim) + avisos derivados. Coleta é bloqueante: rodar em thread."""
+import os
+import platform
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+from ... import hardware, sysinfo
+from ...display import layout as L
+from ...gpu import amd
+
+
+def _run(cmd, timeout=5):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                              env={**os.environ, "LC_ALL": "C"}).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def dir_size_mb(path, limit_s=4.0):
+    import time
+    total, t0 = 0, time.monotonic()
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+        if time.monotonic() - t0 > limit_s:
+            break
+    return round(total / 1e6, 1)
+
+
+def shader_cache_sizes():
+    out = {}
+    home = Path.home()
+    for p in list(home.glob(".cache/mesa_shader_cache*")):
+        out[str(p)] = dir_size_mb(p)
+    for steam in (home / ".steam/steam", home / ".local/share/Steam"):
+        sc = steam / "steamapps" / "shadercache"
+        if sc.is_dir():
+            out[str(sc)] = dir_size_mb(sc)
+            break
+    return out
+
+
+def monitors_info(monitors):
+    out = []
+    for m in monitors or []:
+        best = L.max_refresh_mode(m) if m.enabled else None
+        out.append({"connector": m.connector, "enabled": m.enabled, "primary": m.primary,
+                    "mode": f"{m.current_mode.width}x{m.current_mode.height}" if m.current_mode else None,
+                    "hz": round(m.current_mode.refresh, 2) if m.current_mode else None,
+                    "max_hz": round(best.refresh, 2) if best else None})
+    return out
+
+
+def take_snapshot(ctx=None, rebar=True):
+    ctx = ctx or {}
+    gpus = hardware.detect_gpus()
+    card = amd.find_card()
+    snap = {
+        "kernel": platform.release(),
+        "cmdline": sysinfo.read("/proc/cmdline"),
+        "session": hardware.session_info(),
+        "gpu_name": hardware.friendly_gpu_name(),
+        "gpus": gpus,
+        "monitors": monitors_info(ctx["get_monitors"]() if ctx.get("get_monitors") else []),
+        "cpu": sysinfo.cpu_info(),
+        "powerprofile": sysinfo.power_profile(),
+        "thp": sysinfo.thp_info(),
+        "swappiness": sysinfo.swappiness(),
+        "swap": sysinfo.swap_info(),
+        "ntsync": sysinfo.ntsync_present(),
+        "vrr": sysinfo.vrr_enabled(),
+        "shader_caches_mb": shader_cache_sizes(),
+        "profile": ctx["get_profile"]() if ctx.get("get_profile") else {},
+    }
+    glx = _run(["glxinfo", "-B"]) if shutil.which("glxinfo") else ""
+    m = re.search(r"OpenGL version string:\s*(.+)", glx)
+    snap["mesa"] = m.group(1).strip() if m else None
+    gm = _run(["gamemoded", "-s"]) if shutil.which("gamemoded") else ""
+    snap["gamemode"] = gm.strip().splitlines()[0] if gm.strip() else None
+    if card:
+        st = amd.read_stats(card)
+        snap["amd"] = {"card": card, "level": st["level"], "profile": st["profile"]}
+    if rebar and shutil.which("vulkaninfo"):
+        snap["rebar"] = sysinfo.parse_rebar(_run(["vulkaninfo"], timeout=20))
+    return snap
+
+
+def snapshot_warnings(snap):
+    """Lista de textos de aviso derivados do snapshot (pura)."""
+    w = []
+    mons = [m for m in snap.get("monitors", []) if m["enabled"]]
+    primary = next((m for m in mons if m["primary"]), mons[0] if mons else None)
+    for m in mons:
+        if m["hz"] and m["max_hz"] and m["max_hz"] - m["hz"] > 1:
+            w.append(f"monitor {m['connector']} em {m['hz']:.0f} Hz com suporte a {m['max_hz']:.0f} Hz")
+    if primary:
+        for m in mons:
+            if m is not primary and m["hz"] and primary["hz"] and abs(m["hz"] - primary["hz"]) > 1:
+                w.append(f"segundo monitor ({m['connector']}) em {m['hz']:.0f} Hz difere do principal ({primary['hz']:.0f} Hz)")
+    if not snap.get("vrr"):
+        w.append("VRR desligado")
+    if not snap.get("ntsync"):
+        w.append("/dev/ntsync ausente")
+    amd_info = snap.get("amd")
+    if amd_info and amd_info.get("level") == "auto":
+        w.append("DPM da GPU em 'auto' (clocks podem demorar a subir)")
+    if snap.get("powerprofile") and snap["powerprofile"] != "performance":
+        w.append(f"powerprofilesctl em '{snap['powerprofile']}' (não é performance)")
+    if snap.get("rebar") is False:
+        w.append("Resizable BAR desligado")
+    return w

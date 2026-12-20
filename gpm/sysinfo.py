@@ -6,7 +6,8 @@ from pathlib import Path
 
 def read(path, default=""):
     try:
-        return Path(path).read_text().strip()
+        with open(path, "r", errors="replace") as fh:
+            return fh.read().strip()
     except OSError:
         return default
 

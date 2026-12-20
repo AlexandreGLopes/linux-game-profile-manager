@@ -1,0 +1,34 @@
+"""Limiares e intervalos configuráveis do Diagnóstico."""
+from dataclasses import dataclass
+
+
+@dataclass
+class Thresholds:
+    # coletores
+    gpu_interval: float = 0.25
+    cpu_interval: float = 0.25
+    psi_interval: float = 0.5
+    mem_interval: float = 0.5
+    disk_interval: float = 0.5
+    proc_interval: float = 2.0
+    game_interval: float = 0.25
+    # avisos
+    disk_read_mb_s: float = 150.0
+    vram_pct: float = 90.0
+    gtt_growth_mb: float = 256.0
+    junction_c: float = 100.0
+    cpu_core_pct: float = 99.0
+    cpu_temp_c: float = 90.0
+    psi_memory: float = 5.0
+    psi_io: float = 10.0
+    psi_cpu: float = 20.0
+    majfault_s: float = 500.0
+    swap_pages_s: float = 256.0
+    external_cpu_pct: float = 30.0
+    # stutter (fase 7)
+    stutter_factor: float = 2.0
+    stutter_extra_ms: float = 8.0
+    stutter_window: int = 120
+    stutter_ignore_s: float = 5.0
+    stutter_merge_ms: float = 100.0
+    pacing_ratio: float = 0.25
