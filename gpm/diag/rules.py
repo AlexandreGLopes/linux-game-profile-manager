@@ -1,0 +1,78 @@
+"""Heurísticas -> recomendações em português (puro, testável)."""
+from collections import Counter
+
+
+def top_cause(stutter_events):
+    c = Counter(e["data"]["causes"][0]["cause"] for e in stutter_events if e.get("data", {}).get("causes"))
+    return c.most_common()
+
+
+def build_recommendations(events, snapshot=None, profile=None):
+    """-> [{'title','why','action'}]"""
+    snapshot = snapshot or {}
+    profile = profile or {}
+    recs = []
+    stutters = [e for e in events if e["level"] == "stutter"]
+    warns = [e for e in events if e["level"] == "warn"]
+    causes = Counter(c for c, n in top_cause(stutters) for _ in range(n))
+    total = len(stutters)
+
+    below = [m for m in snapshot.get("monitors", []) if m.get("enabled") and m.get("hz") and m.get("max_hz")
+             and m["max_hz"] - m["hz"] > 1]
+    if below or any(e["src"] == "display" and "suporte a" in e["msg"] for e in warns):
+        m = below[0] if below else None
+        name = m["connector"] if m else "o monitor"
+        mx = f"{m['max_hz']:.0f} Hz" if m else "a taxa máxima"
+        recs.append({"title": f"Monitor abaixo da taxa máxima ({name})",
+                     "why": "Com a tela em taxa menor, o jogo é limitado/sincronizado nela e o frame pacing piora.",
+                     "action": f"Aba Monitores → Usar {mx}."})
+    if total >= 3 and causes["shader"] / total >= 0.4:
+        recs.append({"title": "Stutter dominado por compilação de shaders",
+                     "why": f"{causes['shader']} de {total} stutters coincidem com fossilize_replay / linhas de shader no log.",
+                     "action": "Ative o Shader Pre-Caching da Steam e deixe terminar; aumente MESA_SHADER_CACHE_MAX_SIZE (aba Steam → Mesa); "
+                               "em jogos DX11 teste o DXVK do GE com DXVK_ASYNC."})
+    if any("GTT" in c.get("detail", "") for e in stutters for c in e["data"].get("causes", [])):
+        recs.append({"title": "VRAM estourando",
+                     "why": "A GTT (RAM usada pela GPU) cresceu durante os stutters: faltou VRAM.",
+                     "action": "Reduza texturas/resolução ou desligue ray tracing."})
+    if causes["memória"] and not any(c.get("detail", "").startswith("GTT") for e in stutters for c in e["data"].get("causes", [])[:1]):
+        sw = snapshot.get("swap", {})
+        why = "Major faults/swap/compaction coincidiram com stutters."
+        if not sw.get("active"):
+            why += " Não há swap/zram ativo e pouca RAM livre faz o kernel descartar páginas do jogo."
+        recs.append({"title": "Pressão de memória", "why": why,
+                     "action": "Feche programas pesados, ative zram/swap e reduza swappiness; veja a aba Máquina → Kernel."})
+    ext = Counter()
+    for e in warns:
+        if e["src"] == "proc" and "fora do jogo" in e["msg"]:
+            for name, _pct in e["data"].get("top", [])[:2]:
+                ext[name] += 1
+    if ext:
+        top = ", ".join(n for n, _c in ext.most_common(3))
+        recs.append({"title": f"Processos externos consumindo CPU ({top})",
+                     "why": "Picos de CPU fora do jogo roubam tempo da thread principal.",
+                     "action": f"Feche {top} antes de jogar."})
+    if any(e["src"] == "kernel" and "split lock" in e["msg"].lower() for e in events):
+        recs.append({"title": "Split lock detectado no kernel",
+                     "why": "O kernel penaliza (trava) processos que fazem split locks, comum em jogos Windows/Proton.",
+                     "action": "O parâmetro de kernel split_lock_detect=off evita a penalidade. O app NÃO aplica isso sozinho."})
+    pac = [e for e in warns if e["data"].get("kind") == "pacing"]
+    if pac and total < 5:
+        recs.append({"title": "Frame pacing irregular sem picos",
+                     "why": "Variação constante de frametime sem stutters isolados é sintoma de VSync/present mode/limitador.",
+                     "action": "Teste present mode mailbox/fifo (VKD3D_SWAPCHAIN_PRESENT_MODE) + limitador do MangoHud a Hz-1, ou ative VRR."})
+    if not snapshot.get("ntsync", True) and profile.get("proton_ntsync"):
+        recs.append({"title": "PROTON_USE_NTSYNC=1 no perfil, mas /dev/ntsync não existe",
+                     "why": "Sem o módulo ntsync carregado o Proton cai para outro método de sincronização.",
+                     "action": "Aba Máquina → Kernel → Carregar ntsync."})
+    mons = [m for m in snapshot.get("monitors", []) if m.get("enabled")]
+    prim = next((m for m in mons if m.get("primary")), None)
+    if prim and any(m is not prim and m.get("hz") and prim.get("hz") and abs(m["hz"] - prim["hz"]) > 1 for m in mons):
+        recs.append({"title": "Segundo monitor ligado com taxa diferente",
+                     "why": "O compositor pode sincronizar tudo pela taxa mais baixa.",
+                     "action": "Teste o Modo jogo na aba Monitores (só o principal)."})
+    if snapshot.get("rebar") is False:
+        recs.append({"title": "Resizable BAR desligado",
+                     "why": "Sem ReBAR a CPU só enxerga 256 MB da VRAM por vez, o que pode custar desempenho.",
+                     "action": "Ative 'Resizable BAR / Above 4G Decoding' na BIOS."})
+    return recs

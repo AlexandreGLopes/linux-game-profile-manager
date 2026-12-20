@@ -9,6 +9,8 @@ from gi.repository import GLib, Gtk
 
 from .. import paths
 from ..diag import format as fmt
+from ..diag import rules
+from ..diag.config import Thresholds
 from ..diag.report import fmt_duration
 from ..diag.session import Session
 from ..ui.widgets import hbox, vbox
@@ -22,6 +24,7 @@ class DiagnosticsTab:
         self.context = context
         self.session = None
         self.view_events = deque(maxlen=MAX_LINES)
+        self.thresholds = Thresholds()
         self.stutters = 0
         self._last_gpu_line = 0
         self.widget = vbox(6)
@@ -86,6 +89,25 @@ class DiagnosticsTab:
         self.summary_label.set_line_wrap(True)
         self.widget.pack_start(self.summary_label, False, False, 0)
 
+        exp = Gtk.Expander(label="Limiares (valem para a próxima gravação)")
+        grid = Gtk.Grid(column_spacing=10, row_spacing=4)
+        grid.set_border_width(6)
+        for r, (label, attr, lo, hi, step, tip) in enumerate([
+            ("Leitura de disco alta (MB/s):", "disk_read_mb_s", 10, 5000, 10, "Acima disso o coletor de disco emite aviso."),
+            ("Stutter: fator sobre a mediana:", "stutter_factor", 1.2, 10, 0.1, "frametime > fator × mediana móvel (120 frames)."),
+            ("Stutter: mínimo acima da mediana (ms):", "stutter_extra_ms", 1, 100, 1, "…e também > mediana + este valor."),
+            ("Pacing irregular (desvio/mediana):", "pacing_ratio", 0.05, 2, 0.05, "Acima disso sem picos = pacing irregular."),
+        ]):
+            grid.attach(Gtk.Label(label=label, xalign=0), 0, r, 1, 1)
+            spin = Gtk.SpinButton.new_with_range(lo, hi, step)
+            spin.set_digits(2 if step < 1 else 0)
+            spin.set_value(getattr(self.thresholds, attr))
+            spin.set_tooltip_text(tip)
+            spin.connect("value-changed", lambda w, a=attr: setattr(self.thresholds, a, w.get_value()))
+            grid.attach(spin, 1, r, 1, 1)
+        exp.add(grid)
+        self.widget.pack_start(exp, False, False, 0)
+
         self._update_buttons()
         GLib.timeout_add(200, self._drain)
         GLib.timeout_add(1000, self._tick)
@@ -99,7 +121,7 @@ class DiagnosticsTab:
         self.btn_export.set_sensitive(self.session is not None)
 
     def on_start(self, *_):
-        self.session = Session(context=self.context())
+        self.session = Session(context=self.context(), thresholds=self.thresholds)
         self.view_events.clear()
         self.stutters = 0
         self.rerender()
@@ -247,5 +269,18 @@ class DiagnosticsTab:
                         f"{time.strftime('%H:%M:%S')} GPU    sclk {g.get('sclk')} MHz  busy {g.get('busy')}%  "
                         f"VRAM {g.get('vram_used_mb', 0) / 1024:.1f}/{g.get('vram_total_mb', 0) / 1024:.1f} GB  "
                         f"GTT {g.get('gtt_mb', 0) / 1024:.1f} GB", "info")
+        self._update_summary()
         self._update_buttons()
         return True
+
+    def _update_summary(self):
+        s = self.session
+        st = getattr(s, "frame_stats", None)
+        if not st:
+            return
+        stutters = [e for e in s.events if e["level"] == "stutter"]
+        ranking = rules.top_cause(stutters)
+        top = f" · Top causa: {ranking[0][0]} ({ranking[0][1]} de {len(stutters)})" if ranking else ""
+        self.summary_label.set_text(
+            f"Resumo ao vivo: p50 {st['p50']:.1f} ms · p99 {st['p99']:.1f} ms · 1% low {st['low1_fps']:.0f} fps · "
+            f"0.1% low {st['low01_fps']:.0f} fps · stutters/min {st.get('stutters_min', 0)}{top}")

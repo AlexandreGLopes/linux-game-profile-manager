@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import paths
+from .collectors.frames import FrametimeCollector, ProtonLogCollector
 from .collectors.gpu_amd import GpuAmdCollector
 from .collectors.journal import JournalCollector
 from .collectors.processes import (ExternalProcessCollector, GameDetector, GameProcessCollector)
@@ -48,11 +49,13 @@ class Session:
         self.snapshot_end = {}
         self.extra_collectors = collectors   # None = padrão
         self._threads = []
+        self.detector = None                 # StutterDetector (coletor de frametimes)
+        self.frame_stats = {}
         self.listeners = []                  # callbacks(event) chamados na thread do emissor (use fila na UI)
 
     # ------------------------------------------------------------ eventos
-    def emit(self, src, level, msg, data=None, t=None):
-        ev = {"t": t if t is not None else time.time(), "mono": time.monotonic(), "src": src,
+    def emit(self, src, level, msg, data=None, t=None, mono=None):
+        ev = {"t": t if t is not None else time.time(), "mono": mono if mono is not None else time.monotonic(), "src": src,
               "level": level, "msg": msg, "data": data or {}}
         with self._lock:
             self.events.append(ev)
@@ -77,7 +80,8 @@ class Session:
     # ------------------------------------------------------------ ciclo de vida
     def default_collectors(self):
         return [GpuAmdCollector, CpuCollector, PsiCollector, MemoryCollector, DiskCollector, GameDetector,
-                GameProcessCollector, ExternalProcessCollector, JournalCollector]
+                GameProcessCollector, ExternalProcessCollector, JournalCollector, FrametimeCollector,
+                ProtonLogCollector]
 
     def start(self):
         self.started = time.time()
