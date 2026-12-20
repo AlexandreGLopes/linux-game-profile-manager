@@ -6,6 +6,8 @@ from gi.repository import Gtk
 from .tabs.machine_tab import MachineTabMixin
 from .tabs.monitors_tab import MonitorsTab
 from .tabs.steam_tab import SteamTab
+from .tabs.tools_tab import ToolsTab
+from .tools import deps
 
 POWER_PROFILES = ["balanced", "power-saver", "performance"]
 
@@ -19,6 +21,8 @@ class App(MachineTabMixin, Gtk.Window):
         main_box.set_border_width(12)
         self.add(main_box)
 
+        self.infobar_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        main_box.pack_start(self.infobar_slot, False, False, 0)
         self.notebook = Gtk.Notebook()
         main_box.pack_start(self.notebook, True, True, 0)
 
@@ -41,6 +45,29 @@ class App(MachineTabMixin, Gtk.Window):
         self.monitors = MonitorsTab(set_status=self.status_label.set_text)
         self.notebook.append_page(self.monitors.widget, Gtk.Label(label="Monitores"))
         self.monitors.listeners.append(lambda _m: self.kernel_panel.refresh())
+        self.tools = ToolsTab(set_status=self.status_label.set_text)
+        self.tools_page = self.notebook.append_page(self.tools.widget, Gtk.Label(label="Ferramentas"))
+        self._maybe_show_tools_bar()
+
+    def _maybe_show_tools_bar(self):
+        faltam = deps.missing({deps.REQUIRED, deps.RECOMMENDED})
+        if not faltam:
+            return
+        bar = Gtk.InfoBar()
+        bar.set_message_type(Gtk.MessageType.WARNING)
+        bar.get_content_area().add(Gtk.Label(
+            label=f"Faltam {len(faltam)} ferramentas recomendadas: " + ", ".join(t.label for t in faltam[:4])
+                  + ("…" if len(faltam) > 4 else "")))
+        bar.add_button("Ver ferramentas", 1)
+        bar.set_show_close_button(True)
+
+        def on_response(b, resp):
+            if resp == 1:
+                self.notebook.set_current_page(self.tools_page)
+            b.destroy()
+        bar.connect("response", on_response)
+        self.infobar_slot.pack_start(bar, False, False, 0)
+        bar.show_all()
 
     # campos de perfil que vivem na aba Máquina (compatibilidade com a v1.8)
     def _collect_machine_fields(self):
