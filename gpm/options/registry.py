@@ -39,7 +39,7 @@ class Option:
     conflicts: tuple = ()           # chaves desmarcadas quando esta é marcada
     risk: str = "safe"              # safe | experimental | debug
     requires: Optional[str] = None
-    emit_to: str = "env"            # "env" | "wrapper" | "AGG" | "AGG/sub"
+    emit_to: str = "env"            # "env" | "wrapper" | "args:<wrapper>" | "AGG" | "AGG/sub"
     parent: Optional[str] = None    # só emite se a opção-pai (flag) estiver ativa
     value_key: Optional[str] = None  # kind=flag_text: chave do texto
     placeholder: str = ""
@@ -56,6 +56,10 @@ AGGREGATES = {
     "VKD3D_CONFIG": ",",
 }
 AGGREGATES_QUOTED = {"MANGOHUD_CONFIG"}
+
+# Wrappers que recebem argumentos de outras opções (emit_to="args:<chave do wrapper>"):
+# chave -> token que fecha os argumentos.
+WRAPPER_ARGS_END = {"gamescope": "--"}
 
 
 def V(*vendors):
@@ -141,6 +145,23 @@ SECTIONS = [
     Section("vkd3d_config", "VKD3D_CONFIG", _ALL, parent="vkd3d"),
     Section("vkd3d_advanced", "Avançado / debug", _ALL, parent="vkd3d"),
     Section("system", "Sistema / wrappers", _ALL),
+    Section("gamescope", "gamescope", _ALL, info=(
+        "O gamescope é um compositor da Valve que roda o jogo dentro de uma janela própria. Serve para forçar "
+        "resolução e taxa, fazer upscale (FSR/NIS) de uma resolução menor, limitar FPS, ligar VRR e HDR, e "
+        "isolar jogos que brigam com o desktop (tela cheia, mouse, alt-tab).\n\n"
+        "Como usar: marque \"Usar gamescope\" e escolha as opções nas subseções; elas só entram no comando com "
+        "ele marcado. O app gera \"gamescope <opções> -- %command%\". Passe o mouse sobre cada opção para ver "
+        "o que ela faz e os valores aceitos.\n\n"
+        "Exemplo de upscale: resolução de saída 1920x1080 + resolução do jogo 1280x720 + filtro FSR.\n\n"
+        "Atalhos durante o jogo: Super+F tela cheia, Super+U liga/desliga FSR, Super+Y NIS, Super+N "
+        "nearest, Super+I/Super+O nitidez do FSR, Super+S captura de tela, Super+G prende o teclado.\n\n"
+        "Opções raras (VR, Steam Deck, modo embedded) não têm caixa própria: use \"Argumentos extras\".")),
+    Section("gs_display", "Resolução e janela", _ALL, parent="gamescope"),
+    Section("gs_scale", "Upscale e nitidez", _ALL, parent="gamescope"),
+    Section("gs_fps", "FPS e sincronia", _ALL, parent="gamescope"),
+    Section("gs_hdr", "HDR", _ALL, parent="gamescope"),
+    Section("gs_input", "Mouse e teclado", _ALL, parent="gamescope"),
+    Section("gs_advanced", "Avançado / debug", _ALL, parent="gamescope"),
 ]
 SECTIONS_BY_ID = {s.id: s for s in SECTIONS}
 
@@ -498,10 +519,206 @@ _add(key="gamemode", label="GameMode", section="system", kind="flag", default=Tr
      tooltip="Usa o Feral GameMode para colocar o sistema em perfil de maior desempenho enquanto o jogo roda.",
      emit=_flag("gamemoderun"), emit_to="wrapper")
 
-_add(key="gamescope", label="gamescope", section="system", kind="flag", risk="experimental",
-     tooltip=("Roda o jogo dentro do gamescope (compositor de jogos). Sem pacote no Ubuntu 24.04: "
-              "só habilita se o binário existir (veja a aba Ferramentas)."),
-     emit=_flag("gamescope --"), emit_to="wrapper", requires="bin:gamescope")
+_add(key="gamescope", label="Usar gamescope", section="gamescope", kind="flag", risk="experimental",
+     tooltip=("Roda o jogo dentro do gamescope (compositor de jogos da Valve). Sem isso marcado, nenhuma opção "
+              "desta seção entra no comando. Só habilita se o binário existir (veja a aba Ferramentas)."),
+     emit=_flag("gamescope"), emit_to="wrapper", requires="bin:gamescope")
+
+
+# ---------------------------------------------------------------- gamescope (argumentos)
+def _gs_res(width_flag, height_flag):
+    def emit(v):
+        v = (v or "").strip()
+        if not v:
+            return []
+        w, _, h = v.partition("x")
+        return [f"{width_flag} {w} {height_flag} {h}"]
+    return emit
+
+
+def _gs_choice(fmt):
+    def emit(v):
+        v = (v or "").strip()
+        return [fmt.format(v)] if v else []
+    return emit
+
+
+def _gs_raw(v):
+    v = (v or "").strip()
+    return [v] if v else []
+
+
+_RESOLUTIONS = [("", "Não definir"), ("1280x720", "1280x720 (720p)"), ("1280x800", "1280x800 (16:10)"),
+                ("1366x768", "1366x768"), ("1600x900", "1600x900"), ("1920x1080", "1920x1080 (1080p)"),
+                ("1920x1200", "1920x1200 (16:10)"), ("2560x1080", "2560x1080 (ultrawide)"),
+                ("2560x1440", "2560x1440 (1440p)"), ("3440x1440", "3440x1440 (ultrawide)"),
+                ("3840x2160", "3840x2160 (4K)")]
+_GAME_RESOLUTIONS = _RESOLUTIONS[:1] + [("960x540", "960x540 (1/4 de 1080p)"), ("1024x576", "1024x576")] \
+    + _RESOLUTIONS[1:]
+
+
+def gs(key, label, section, tooltip, **kw):
+    """Opção de argumento do gamescope: só emite com 'Usar gamescope' marcado."""
+    kw.setdefault("emit_to", "args:gamescope")
+    kw.setdefault("parent", "gamescope")
+    kw.setdefault("requires", "bin:gamescope")
+    return _add(key=key, label=label, section=section, tooltip=tooltip, **kw)
+
+
+def gs_flag(key, label, section, token, tooltip, **kw):
+    return gs(key, label, section, tooltip, kind="flag", emit=_flag(token), **kw)
+
+
+def gs_value(key, label, section, fmt, tooltip, placeholder, quote=True, width=8, **kw):
+    return gs(key, label, section, tooltip, kind="flag_text", value_key=f"{key}_value",
+              emit=_flag_text(fmt, quote=quote), placeholder=placeholder, width=width, **kw)
+
+
+# Resolução e janela
+gs("gs_output_res", "Resolução de saída (-W/-H):", "gs_display", kind="choice", choices=_RESOLUTIONS,
+   emit=_gs_res("-W", "-H"),
+   tooltip=("Tamanho da janela/tela do gamescope. Normalmente a resolução nativa do monitor "
+            "(ex: 1920x1080). Sem valor, o gamescope usa 1280x720."))
+gs("gs_game_res", "Resolução do jogo (-w/-h):", "gs_display", kind="choice", choices=_GAME_RESOLUTIONS,
+   emit=_gs_res("-w", "-h"),
+   tooltip=("Resolução em que o jogo renderiza. Se for menor que a de saída, o gamescope faz o upscale "
+            "(escolha o filtro em \"Upscale e nitidez\"). Sem valor, o jogo usa a resolução de saída."))
+gs("gs_window", "Modo de janela:", "gs_display", kind="choice",
+   choices=[("", "Janela normal"), ("-f", "Tela cheia (-f)"), ("-b", "Sem borda (-b)")],
+   emit=_gs_choice("{}"),
+   tooltip=("Tela cheia (-f) ocupa o monitor inteiro; sem borda (-b) é uma janela sem decoração. "
+            "Super+F alterna a tela cheia durante o jogo."))
+gs_flag("gs_force_win_fullscreen", "Forçar janelas do jogo em tela cheia", "gs_display",
+        "--force-windows-fullscreen",
+        "Faz as janelas do jogo ocuparem toda a área do gamescope. Ajuda jogos que abrem em janela pequena "
+        "ou com borda dentro do gamescope.")
+gs_value("gs_display_index", "Monitor (--display-index)", "gs_display", "--display-index {}",
+         "Força o monitor em que a janela do gamescope abre. Número do monitor começando em 0 "
+         "(ex: 0 = primeiro, 1 = segundo).", "ex: 0", width=4)
+
+# Upscale e nitidez
+gs("gs_filter", "Filtro de upscale (-F):", "gs_scale", kind="choice",
+   choices=[("", "Padrão (linear)"), ("fsr", "FSR 1.0 (AMD)"), ("nis", "NIS (NVIDIA Image Scaling)"),
+            ("linear", "linear"), ("nearest", "nearest (pixels nítidos)"), ("pixel", "pixel (pixel art)")],
+   emit=_gs_choice("-F {}"),
+   tooltip=("Como a imagem do jogo é ampliada até a resolução de saída. FSR e NIS dão imagem mais nítida "
+            "ao renderizar abaixo da nativa e funcionam em qualquer GPU. nearest e pixel são para jogos "
+            "retrô/pixel art. Só faz diferença se a resolução do jogo for menor que a de saída."))
+gs("gs_scaler", "Modo de escala (-S):", "gs_scale", kind="choice",
+   choices=[("", "Padrão (auto)"), ("auto", "auto"), ("integer", "integer (múltiplos inteiros)"),
+            ("fit", "fit (mantém proporção)"), ("fill", "fill (preenche, corta bordas)"),
+            ("stretch", "stretch (estica)")],
+   emit=_gs_choice("-S {}"),
+   tooltip=("Como encaixar a imagem do jogo na saída. fit mantém a proporção com barras pretas; fill preenche "
+            "cortando as bordas; stretch distorce; integer só amplia em múltiplos inteiros (bom para pixel art)."))
+gs_value("gs_sharpness", "Nitidez FSR/NIS (--sharpness)", "gs_scale", "--sharpness {}",
+         "Nitidez do upscaler: de 0 (máxima) a 20 (mínima). O padrão do gamescope é 2. "
+         "Também ajusta durante o jogo com Super+I/Super+O.", "0 a 20", width=7)
+gs_value("gs_max_scale", "Escala máxima (-m)", "gs_scale", "-m {}",
+         "Fator máximo de ampliação (número decimal, ex: 2 ou 1.5). Limita o quanto a imagem pode ser "
+         "esticada; o resto vira borda preta.", "ex: 2", width=5)
+
+# FPS e sincronia
+gs_value("gs_refresh", "Taxa/limite de FPS do jogo (-r)", "gs_fps", "-r {}",
+         "Taxa de atualização do jogo dentro do gamescope, que na prática limita o FPS. Valores comuns: "
+         "30, 40, 60, 75, 90, 120, 144, 165. Use a taxa do monitor (ex: 144) ou um divisor dela "
+         "(72, 48) para frame pacing uniforme.", "ex: 60", width=5)
+gs_value("gs_framerate_limit", "Limite por divisor (--framerate-limit)", "gs_fps", "--framerate-limit {}",
+         "Limite simples de FPS calculado como divisor da taxa do monitor, arredondando para baixo. "
+         "Ex.: em 144 Hz, 72 dá 72 FPS, 50 também dá 72 (144/2) e 40 dá 48 (144/3). 0 desativa. Prefira o -r acima para limitar.",
+         "ex: 72", width=5)
+gs_value("gs_unfocused_refresh", "FPS sem foco (-o)", "gs_fps", "-o {}",
+         "Taxa do jogo quando a janela do gamescope perde o foco (alt-tab). Economiza GPU/energia com o jogo "
+         "em segundo plano. Valores comuns: 5, 10, 15, 30.", "ex: 10", width=5)
+gs_flag("gs_adaptive_sync", "VRR / FreeSync (--adaptive-sync)", "gs_fps", "--adaptive-sync",
+        "Liga a taxa variável (VRR/FreeSync) se o monitor e o compositor suportarem. No GNOME, o VRR precisa "
+        "estar ligado no Mutter (recurso experimental do GNOME) e geralmente só funciona em tela cheia.")
+gs_flag("gs_immediate_flips", "Flips imediatos (--immediate-flips)", "gs_fps", "--immediate-flips",
+        "Apresenta os quadros sem esperar o VBlank: menos latência, mas pode ter tearing. Só vale no modo "
+        "embedded (gamescope como sessão, backend drm); em janela no GNOME não tem efeito.", risk="experimental")
+gs_flag("gs_rt", "Prioridade de tempo real (--rt)", "gs_fps", "--rt",
+        "Usa escalonamento em tempo real para o gamescope, o que pode reduzir travadas do compositor. "
+        "Exige permissão (cap_sys_nice no binário); sem ela, a opção é ignorada com um aviso.",
+        risk="experimental")
+
+# HDR
+gs_flag("gs_hdr", "HDR (--hdr-enabled)", "gs_hdr", "--hdr-enabled",
+        "Liga a saída HDR do gamescope. Precisa de monitor HDR e de compositor com HDR: em janela no GNOME 46 "
+        "normalmente não funciona (funciona no KDE Plasma 6 ou com o gamescope como sessão). Marque também "
+        "\"Variáveis HDR do jogo\". Sem HDR ativo, conteúdo HDR vira SDR por tone mapping.", risk="experimental")
+_add(key="gs_hdr_env", label="Variáveis HDR do jogo (ENABLE_GAMESCOPE_WSI=1 DXVK_HDR=1)", section="gs_hdr",
+     kind="flag", parent="gamescope", requires="bin:gamescope", risk="experimental",
+     tooltip=("Liga a camada WSI do gamescope e o HDR do DXVK para o jogo conseguir mandar imagem HDR ao "
+              "gamescope. Use junto com --hdr-enabled. Jogos DX12 (VKD3D) também usam essa camada."),
+     emit=lambda v: ["ENABLE_GAMESCOPE_WSI=1", "DXVK_HDR=1"] if v else [])
+gs_value("gs_hdr_sdr_nits", "Brilho do SDR no HDR (--hdr-sdr-content-nits)", "gs_hdr", "--hdr-sdr-content-nits {}",
+         "Brilho, em nits, do conteúdo SDR (menus, overlay) mostrado com HDR ligado. Padrão 400. "
+         "Faixa útil: 100 a 600.", "ex: 400", width=7)
+gs_flag("gs_hdr_itm", "SDR → HDR (--hdr-itm-enabled)", "gs_hdr", "--hdr-itm-enabled",
+        "Inverse tone mapping: converte jogos SDR em HDR. Ajuste com as duas opções abaixo.")
+gs_value("gs_hdr_itm_sdr_nits", "ITM: brilho de entrada SDR (--hdr-itm-sdr-nits)", "gs_hdr",
+         "--hdr-itm-sdr-nits {}",
+         "Brilho, em nits, que o SDR de entrada representa no inverse tone mapping. Padrão 100, máximo 1000.",
+         "ex: 100", width=5)
+gs_value("gs_hdr_itm_target_nits", "ITM: brilho alvo (--hdr-itm-target-nits)", "gs_hdr", "--hdr-itm-target-nits {}",
+         "Brilho máximo, em nits, do resultado do inverse tone mapping. Padrão 1000, máximo 10000. "
+         "Use o pico do seu monitor (ex: 400, 600, 1000).", "ex: 1000", width=6)
+gs_value("gs_sdr_gamut", "Largura do gamut SDR (--sdr-gamut-wideness)", "gs_hdr", "--sdr-gamut-wideness {}",
+         "Quanto expandir as cores do conteúdo SDR: número de 0 (cores fiéis) a 1 (mais saturadas).",
+         "0 a 1", width=5)
+
+# Mouse e teclado
+gs_flag("gs_grab", "Prender o teclado (-g)", "gs_input", "-g",
+        "Captura o teclado: atalhos do sistema (Super, Alt+Tab) vão para o jogo. Super+G alterna durante o jogo.")
+gs_flag("gs_force_grab_cursor", "Mouse sempre relativo (--force-grab-cursor)", "gs_input", "--force-grab-cursor",
+        "Mantém o mouse sempre em modo relativo. Resolve câmera que gira errado, cursor que escapa da janela ou "
+        "mira travando em jogos de tiro.")
+gs_value("gs_mouse_sens", "Sensibilidade do mouse (-s)", "gs_input", "-s {}",
+         "Multiplica o movimento do mouse por um número decimal (ex: 0.5 = metade, 1.5 = 50% mais rápido).",
+         "ex: 1.0", width=5)
+gs_value("gs_hide_cursor", "Esconder cursor após (-C, ms)", "gs_input", "-C {}",
+         "Esconde o cursor depois de parado por esse tempo, em milissegundos (ex: 1000 = 1 s, 3000 = 3 s).",
+         "ex: 3000", width=6)
+
+# Avançado / debug
+gs_flag("gs_mangoapp", "Overlay MangoHud do gamescope (--mangoapp)", "gs_advanced", "--mangoapp",
+        "Mostra o MangoHud pelo próprio gamescope. Com o gamescope, a doc recomenda isso no lugar de MANGOHUD=1: "
+        "desmarque \"Ativar MangoHud\" para não ter dois overlays. O MANGOHUD_CONFIG gerado continua valendo.")
+gs_flag("gs_steam", "Integração com a Steam (-e)", "gs_advanced", "-e",
+        "Ativa a integração com a Steam (usada quando a própria Steam roda dentro do gamescope, como no Steam "
+        "Deck). Para um jogo isolado normalmente não é preciso.")
+gs_flag("gs_expose_wayland", "Clientes Wayland (--expose-wayland)", "gs_advanced", "--expose-wayland",
+        "Aceita apps Wayland nativos dentro do gamescope, além do XWayland. Jogos via Proton usam X11, "
+        "então em geral não muda nada.", risk="experimental")
+gs("gs_backend", "Backend (--backend):", "gs_advanced", kind="choice",
+   choices=[("", "Padrão (auto)"), ("auto", "auto"), ("sdl", "sdl (janela)"), ("wayland", "wayland (janela)"),
+            ("drm", "drm (sessão própria, só fora do desktop)"), ("headless", "headless (sem janela)")],
+   emit=_gs_choice("--backend {}"),
+   tooltip=("Como o gamescope mostra a imagem. auto escolhe sozinho; sdl e wayland abrem uma janela no desktop "
+            "(tente trocar se a janela não abrir ou travar); drm só funciona fora do GNOME (TTY/sessão própria); "
+            "headless não mostra nada (testes)."), risk="experimental")
+gs_value("gs_vk_device", "GPU do compositor (--prefer-vk-device)", "gs_advanced", "--prefer-vk-device {}",
+         "Escolhe a GPU que o gamescope usa para compor, no formato vendor:device em hexadecimal (veja lspci -nn). "
+         "Ex.: 1002:7590 (AMD RX 9060 XT). Útil em notebook híbrido.", "ex: 1002:7590", width=10)
+gs_value("gs_reshade", "Shader ReShade (--reshade-effect)", "gs_advanced", "--reshade-effect {}",
+         "Nome do arquivo de efeito ReShade (.fx) em /usr/share/gamescope/reshade/Shaders ou "
+         "~/.local/share/gamescope/reshade/Shaders.", "ex: CAS.fx", width=16, risk="experimental")
+gs_value("gs_reshade_idx", "Técnica ReShade (--reshade-technique-idx)", "gs_advanced", "--reshade-technique-idx {}",
+         "Índice da técnica dentro do efeito ReShade (começa em 0). Só com um efeito escolhido acima.",
+         "ex: 0", width=4, risk="experimental")
+gs_flag("gs_force_composition", "Forçar composição (--force-composition)", "gs_advanced", "--force-composition",
+        "Desliga o scan-out direto: o gamescope sempre compõe a imagem. Pode resolver flicker/artefatos, "
+        "com um pouco mais de latência.", risk="debug")
+gs_flag("gs_disable_layers", "Sem planos de hardware (--disable-layers)", "gs_advanced", "--disable-layers",
+        "Desativa os planos de hardware (libliftoff). Para isolar bugs de imagem.", risk="debug")
+gs_flag("gs_debug_hud", "HUD de debug (--debug-hud)", "gs_advanced", "--debug-hud",
+        "Desenha um HUD com informações internas do gamescope.", risk="debug")
+
+# Opção livre (fica no topo da seção gamescope; emitida por último)
+gs("gs_extra_args", "Argumentos extras:", "gamescope", kind="text", emit=_gs_raw,
+   placeholder="ex: --xwayland-count 2 --cursor-scale-height 720",
+   tooltip=("Qualquer outro argumento do gamescope, digitado como no terminal. Entra antes do \"--\". "
+            "Veja todos com: gamescope --help. Não repita aqui o que já marcou nas subseções."))
 
 OPTIONS_BY_KEY = {o.key: o for o in OPTIONS}
 

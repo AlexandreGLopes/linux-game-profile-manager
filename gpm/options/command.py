@@ -3,7 +3,7 @@ import shlex
 from dataclasses import dataclass, field
 
 from ..hardware import VENDOR_SHORT, active_vendors
-from .registry import AGGREGATES, AGGREGATES_QUOTED, OPTIONS, Option
+from .registry import AGGREGATES, AGGREGATES_QUOTED, OPTIONS, WRAPPER_ARGS_END, Option
 
 
 def get_value(opt: Option, data: dict):
@@ -72,7 +72,8 @@ class CommandResult:
 def build_command(data: dict, vendor: str) -> CommandResult:
     """Monta `ENV... wrappers... %command%` para o fabricante ativo."""
     items = []          # ("env", token) | ("agg", nome)
-    wrappers = []
+    wrappers = []       # (chave do wrapper, tokens)
+    wrapper_args = {}   # chave do wrapper -> tokens de argumento
     aggs = {}           # nome -> lista de tokens | (sub, [tokens])
     placed = set()
     emitted_groups = set()
@@ -100,7 +101,9 @@ def build_command(data: dict, vendor: str) -> CommandResult:
         if opt.emit_to == "env":
             items.append(("env", tokens))
         elif opt.emit_to == "wrapper":
-            wrappers.extend(tokens)
+            wrappers.append((opt.key, tokens))
+        elif opt.emit_to.startswith("args:"):
+            wrapper_args.setdefault(opt.emit_to[5:], []).extend(tokens)
         else:
             agg, _, sub = opt.emit_to.partition("/")
             bucket = aggs.setdefault(agg, [])
@@ -130,6 +133,10 @@ def build_command(data: dict, vendor: str) -> CommandResult:
             joined = shlex.quote(joined)
         parts.append(f"{payload}={joined}")
 
-    parts.extend(wrappers)
+    for key, tokens in wrappers:
+        parts.extend(tokens)
+        parts.extend(wrapper_args.get(key, []))
+        if key in WRAPPER_ARGS_END:
+            parts.append(WRAPPER_ARGS_END[key])
     parts.append("%command%")
     return CommandResult(" ".join(parts), ignored)

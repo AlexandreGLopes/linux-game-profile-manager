@@ -67,5 +67,46 @@ class Migration(unittest.TestCase):
         self.assertEqual(migrate_v1_to_v2(once), once)
 
 
+class Gamescope(unittest.TestCase):
+    def base(self, **extra):
+        data = new_profile_defaults("amd")
+        data.update({"mangohud": False, "gamemode": True})
+        data.update(extra)
+        return data
+
+    def tail(self, data):
+        cmd = build_command(data, "amd").command
+        return cmd[cmd.index("gamemoderun"):]
+
+    def test_plain_gamescope_unchanged(self):
+        self.assertEqual(self.tail(self.base(gamescope=True)), "gamemoderun gamescope -- %command%")
+
+    def test_args_inside_wrapper(self):
+        data = self.base(gamescope=True, gs_output_res="1920x1080", gs_game_res="1280x720", gs_filter="fsr",
+                         gs_window="-f", gs_refresh=True, gs_refresh_value="60", gs_adaptive_sync=True,
+                         gs_extra_args="--xwayland-count 2")
+        self.assertEqual(
+            self.tail(data),
+            "gamemoderun gamescope -W 1920 -H 1080 -w 1280 -h 720 -f -F fsr -r 60 --adaptive-sync "
+            "--xwayland-count 2 -- %command%")
+
+    def test_unchecked_value_or_wrapper_emits_nothing(self):
+        data = self.base(gamescope=True, gs_refresh=False, gs_refresh_value="60")
+        self.assertEqual(self.tail(data), "gamemoderun gamescope -- %command%")
+        data = self.base(gamescope=False, gs_filter="fsr", gs_hdr_env=True, gs_extra_args="-f")
+        cmd = build_command(data, "amd").command
+        self.assertNotIn("gamescope", cmd)
+        self.assertNotIn("ENABLE_GAMESCOPE_WSI", cmd)
+
+    def test_hdr_env_goes_before_wrappers(self):
+        cmd = build_command(self.base(gamescope=True, gs_hdr=True, gs_hdr_env=True), "amd").command
+        self.assertLess(cmd.index("DXVK_HDR=1"), cmd.index("gamemoderun"))
+        self.assertIn("gamescope --hdr-enabled --", cmd)
+
+    def test_path_is_quoted(self):
+        data = self.base(gamescope=True, gs_reshade=True, gs_reshade_value="meu efeito.fx")
+        self.assertIn("--reshade-effect 'meu efeito.fx' --", build_command(data, "amd").command)
+
+
 if __name__ == "__main__":
     unittest.main()
