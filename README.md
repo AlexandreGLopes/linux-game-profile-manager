@@ -117,3 +117,8 @@ HOME=/tmp/gpm-home python3 app.py
 - [docs/PLANO-v2.0.md](docs/PLANO-v2.0.md): especificação da v2.0
 - [docs/RELATORIO-v2.0.md](docs/RELATORIO-v2.0.md): o que foi implementado, decisões, opções deixadas de fora e
   pendências de teste
+
+## Licença
+
+Distribuído sob a [GNU General Public License v3.0](LICENSE). Você pode usar, estudar, modificar e redistribuir o
+código; versões modificadas que forem distribuídas também precisam ser GPL-3.0 e ter o código-fonte disponível.
