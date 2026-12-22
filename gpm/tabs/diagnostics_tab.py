@@ -265,10 +265,16 @@ class DiagnosticsTab:
                 self._last_gpu_line = time.monotonic()
                 g = s.latest.get("gpu", {})
                 if g and not self.warn_check.get_active():
-                    self._append_text(
-                        f"{time.strftime('%H:%M:%S')} GPU    sclk {g.get('sclk')} MHz  busy {g.get('busy')}%  "
-                        f"VRAM {g.get('vram_used_mb', 0) / 1024:.1f}/{g.get('vram_total_mb', 0) / 1024:.1f} GB  "
-                        f"GTT {g.get('gtt_mb', 0) / 1024:.1f} GB", "info")
+                    parts = [f"sclk {g.get('sclk')} MHz", f"busy {g.get('busy')}%",
+                             f"VRAM {g.get('vram_used_mb', 0) / 1024:.1f}/{g.get('vram_total_mb', 0) / 1024:.1f} GB"]
+                    if g.get("gtt_mb") is not None:
+                        parts.append(f"GTT {g['gtt_mb'] / 1024:.1f} GB")
+                    if g.get("pstate"):
+                        parts.append(g["pstate"])
+                    temp = g.get("gpu_temp_c", g.get("junction_c"))
+                    if temp is not None:
+                        parts.append(f"{temp:.0f}°C")
+                    self._append_text(f"{time.strftime('%H:%M:%S')} GPU    " + "  ".join(parts), "info")
         self._update_summary()
         self._update_buttons()
         return True

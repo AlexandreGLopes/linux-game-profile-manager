@@ -3,6 +3,10 @@ import threading
 import time
 
 
+class StopCollector(Exception):
+    """Levantada em tick() para encerrar o coletor (avisa uma vez e sai do loop)."""
+
+
 class Collector(threading.Thread):
     src = "collector"
     interval = 1.0
@@ -48,6 +52,9 @@ class Collector(threading.Thread):
             t0 = time.monotonic()
             try:
                 self.tick()
+            except StopCollector as exc:
+                self.session.emit(self.src, "warn", f"coletor '{self.src}' encerrado: {exc}")
+                break
             except Exception as exc:
                 text = f"{type(exc).__name__}: {exc}"
                 if text not in self._reported:

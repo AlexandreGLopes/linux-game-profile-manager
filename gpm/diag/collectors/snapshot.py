@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ... import hardware, sysinfo
 from ...display import layout as L
-from ...gpu import amd
+from ...gpu import amd, nvidia
 
 
 def _run(cmd, timeout=5):
@@ -57,6 +57,24 @@ def monitors_info(monitors):
     return out
 
 
+def nvidia_snapshot(gpus):
+    """Dados da NVIDIA com driver proprietário (None se não houver). Não consulta a dGPU se ela estiver suspensa."""
+    bus = next((g["pci_bus"] for g in gpus if g["vendor"] == "nvidia" and g.get("driver") == "nvidia"), None)
+    version = nvidia.driver_version()
+    if not bus or not version:
+        return None
+    suspended = bool(nvidia.runtime_suspended(bus))
+    value, source = nvidia.modeset(version=version)
+    out = {"driver": version, "modeset": value, "modeset_source": source, "suspended": suspended,
+           "prime": _run(["prime-select", "query"]).strip() if shutil.which("prime-select") else None}
+    if not suspended:
+        st = nvidia.read_stats(0, pci_bus=bus)
+        if "error" not in st and not st.get("suspended"):
+            out.update(name=st["name"], pstate=st["pstate"], power_limits=st["power_limits"],
+                       power_requested=st["power_requested"])
+    return out
+
+
 def take_snapshot(ctx=None, rebar=True):
     ctx = ctx or {}
     gpus = hardware.detect_gpus()
@@ -86,6 +104,9 @@ def take_snapshot(ctx=None, rebar=True):
     if card:
         st = amd.read_stats(card)
         snap["amd"] = {"card": card, "level": st["level"], "profile": st["profile"]}
+    snap_nv = nvidia_snapshot(gpus)
+    if snap_nv:
+        snap["nvidia"] = snap_nv
     if rebar and shutil.which("vulkaninfo"):
         snap["rebar"] = sysinfo.parse_rebar(_run(["vulkaninfo"], timeout=20))
     return snap
@@ -107,6 +128,15 @@ def snapshot_warnings(snap):
         w.append("VRR desligado")
     if not snap.get("ntsync"):
         w.append("/dev/ntsync ausente")
+    nv = snap.get("nvidia")
+    if nv:
+        if nv.get("modeset") is False:
+            w.append("nvidia-drm.modeset desligado (necessário para Wayland e gamescope)")
+        req, default = nv.get("power_requested"), (nv.get("power_limits") or {}).get("default")
+        if req is not None and default is not None and req < default:
+            w.append(f"limite de potência da NVIDIA em {req:.0f} W, abaixo do padrão ({default:.0f} W)")
+    if any(g.get("vendor") == "nvidia" and g.get("driver") == "nouveau" for g in snap.get("gpus", [])):
+        w.append("GPU NVIDIA usando nouveau (driver proprietário não carregado)")
     amd_info = snap.get("amd")
     if amd_info and amd_info.get("level") == "auto":
         w.append("DPM da GPU em 'auto' (clocks podem demorar a subir)")

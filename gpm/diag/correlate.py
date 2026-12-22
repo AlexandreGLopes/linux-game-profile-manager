@@ -64,8 +64,12 @@ def correlate(t_mono, rings, events, th):
     # --- GPU
     if _max(w.get("gpu", []), "busy") >= 98:
         add("gpu", 0.5, "GPU a 100%")
-    if _max(w.get("gpu", []), "junction_c") > th.junction_c:
+    if _max(w.get("gpu", []), "junction_c") > th.junction_c or _max(w.get("gpu", []), "gpu_temp_c") > th.nvidia_temp_c:
         add("gpu", 0.5, "GPU quente")
+    limited = [e for e in events if e["src"] == "gpu" and e["level"] == "warn"
+               and e.get("data", {}).get("kind") in ("powercap", "temp") and t_mono - BEFORE <= e["mono"] <= t_mono + AFTER]
+    if limited:
+        add("gpu", 0.6, "GPU limitada (potência/térmico)")
     # --- kernel
     kern = [e for e in events if e["src"] == "kernel" and t_mono - BEFORE <= e["mono"] <= t_mono + AFTER]
     if kern:

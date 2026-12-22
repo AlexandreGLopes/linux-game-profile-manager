@@ -12,7 +12,9 @@ from pathlib import Path
 
 from .. import paths
 from .collectors.frames import FrametimeCollector, ProtonLogCollector
+from ..gpu import nvidia
 from .collectors.gpu_amd import GpuAmdCollector
+from .collectors.gpu_nvidia import GpuNvidiaCollector
 from .collectors.journal import JournalCollector
 from .collectors.processes import (ExternalProcessCollector, GameDetector, GameProcessCollector)
 from .collectors.snapshot import monitors_info, snapshot_warnings, take_snapshot
@@ -78,10 +80,20 @@ class Session:
         return self.emit("user", "mark", text or "marcador")
 
     # ------------------------------------------------------------ ciclo de vida
+    def gpu_collectors(self):
+        """Um coletor de GPU pelo fabricante ativo (context['vendor']); sem vendor, mantém o comportamento antigo."""
+        vendor = self.context.get("vendor")
+        if vendor is None or vendor == "amd":
+            return [GpuAmdCollector]
+        if vendor in ("nvidia", "intel") and nvidia.available():
+            return [GpuNvidiaCollector]
+        self.emit("session", "warn", f"sem coletor de GPU para {vendor}")
+        return []
+
     def default_collectors(self):
-        return [GpuAmdCollector, CpuCollector, PsiCollector, MemoryCollector, DiskCollector, GameDetector,
-                GameProcessCollector, ExternalProcessCollector, JournalCollector, FrametimeCollector,
-                ProtonLogCollector]
+        return self.gpu_collectors() + [CpuCollector, PsiCollector, MemoryCollector, DiskCollector, GameDetector,
+                                        GameProcessCollector, ExternalProcessCollector, JournalCollector,
+                                        FrametimeCollector, ProtonLogCollector]
 
     def start(self):
         self.started = time.time()

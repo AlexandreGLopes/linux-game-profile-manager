@@ -50,6 +50,7 @@ class App(MachineTabMixin, Gtk.Window):
             set_status=self.status_label.set_text,
             context=lambda: {"get_monitors": lambda: self.monitors.monitors,
                              "get_profile": (lambda prof=self.steam.collect(): prof),
+                             "vendor": self.steam.vendor,
                              "mangohud_dir": None})
         self.notebook.append_page(self.diag.widget, Gtk.Label(label="Diagnóstico"))
         self.monitors.listeners.append(self.diag.on_monitors_changed)

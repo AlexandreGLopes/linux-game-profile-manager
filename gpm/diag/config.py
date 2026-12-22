@@ -17,6 +17,7 @@ class Thresholds:
     vram_pct: float = 90.0
     gtt_growth_mb: float = 256.0
     junction_c: float = 100.0
+    nvidia_temp_c: float = 87.0
     cpu_core_pct: float = 99.0
     cpu_temp_c: float = 90.0
     psi_memory: float = 5.0
