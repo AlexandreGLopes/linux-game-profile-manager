@@ -43,7 +43,9 @@ def launch_section(info):
         return lines + [""]
     lines += [f"- AppID: {appid} · comando lido da Steam (localconfig.vdf)", f"- Comando: `{info.get('options') or ''}`", ""]
     rows, wrappers = info.get("rows") or [], info.get("wrappers") or []
-    if info.get("has_command") is False:
+    if info.get("no_options"):
+        lines += ["- O jogo não tem opções de inicialização na Steam.", ""]
+    elif info.get("has_command") is False:
         lines += ["⚠ O comando não tem %command%: a Steam passa tudo como argumento do jogo e as variáveis não valem.", ""]
     elif rows or wrappers:
         lines += ["| Item | No comando | No processo do jogo | Situação |", "|---|---|---|---|"]
@@ -97,6 +99,29 @@ def cpu_freq_stats(rings, max_mhz, min_samples=30, max_gap_s=0.5):
     if len(busy) < min_samples:
         return None
     return {"gameplay_max_mhz_p50": statistics.median(freqs), "max_mhz": max_mhz, "gpu_busy_p50": statistics.median(busy)}
+
+
+def mem_stats_from(rings, min_samples=10):
+    """Resumo da RAM da sessão para rules.build_recommendations(mem_stats=...) ou None com poucas amostras."""
+    from .. import sysinfo
+    from .collectors.system import parse_meminfo
+    mem = [v for _t, v in rings.get("mem", [])]
+    avail = [v["avail_mb"] for v in mem if v.get("avail_mb") is not None]
+    if len(mem) < min_samples or not avail:
+        return None
+    total = parse_meminfo(sysinfo.read("/proc/meminfo")).get("MemTotal")
+    return {"min_avail_mb": min(avail), "total_mb": total // 1024 if total else None,
+            "swap_activity": any((v.get("pswpin_s") or 0) > 0 or (v.get("pswpout_s") or 0) > 0 for v in mem)}
+
+
+def cpu_thermal_stats(rings, min_samples=30):
+    """Temperatura e limitação térmica da CPU na sessão para rules.build_recommendations(cpu_thermal=...)."""
+    cp = [v for _t, v in rings.get("cpupower", [])]
+    temps = [v["pkg_temp_c"] for v in cp if v.get("pkg_temp_c") is not None]
+    if len(cp) < min_samples or not temps:
+        return None
+    thr = sum(1 for v in cp if (v.get("pkg_throttle_s") or 0) > 0)
+    return {"pkg_temp_p50": statistics.median(temps), "throttle_frac": thr / len(cp), "samples": len(cp)}
 
 
 def build_summary(session):
@@ -155,7 +180,8 @@ def build_summary(session):
     cpu_freq = cpu_freq_stats(rings, ((session.snapshot_start or {}).get("cpu_power") or {}).get("max_mhz"))
     nomes_jogo = set(session.game_seen) | ({session.game_name} - {None})
     recs = rules.build_recommendations(events, session.snapshot_start, session.context.get("get_profile", lambda: {})(),
-                                       getattr(session, "launch_info", None), game_names=nomes_jogo, cpu_freq=cpu_freq)
+                                       getattr(session, "launch_info", None), game_names=nomes_jogo, cpu_freq=cpu_freq,
+                                       mem_stats=mem_stats_from(rings), cpu_thermal=cpu_thermal_stats(rings))
     if recs:
         lines += ["## Recomendações", ""]
         for r in recs:

@@ -121,6 +121,62 @@ def find_launch_options(appid, roots=None):
     return best
 
 
+_TOOL_RE = re.compile(r"^(Proton|Steam Linux Runtime|Steamworks Common Redistributables)", re.I)
+_tool_cache = {}  # appid -> nome da ferramenta ou None (evita reler os arquivos a cada 5 s)
+
+
+def _library_dirs(roots):
+    """Pastas steamapps de cada biblioteca da Steam (raízes + caminhos do libraryfolders.vdf)."""
+    dirs, seen = [], set()
+
+    def add(path):
+        try:
+            real = Path(path).expanduser().resolve()
+        except OSError:
+            return
+        if real not in seen and (real / "steamapps").is_dir():
+            seen.add(real)
+            dirs.append(real / "steamapps")
+
+    for root in roots:
+        add(root)
+        r = Path(root).expanduser()
+        try:
+            data = parse_vdf((r / "steamapps" / "libraryfolders.vdf").read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        folders = _get_ci(data, "libraryfolders")
+        if isinstance(folders, dict):
+            for entry in folders.values():
+                path = _get_ci(entry, "path")
+                if isinstance(path, str) and path:
+                    add(path)
+    return dirs
+
+
+def compat_tool_name(appid, roots=None):
+    """Nome do app se o AppID for de uma ferramenta de compatibilidade (Proton, runtime), senão None."""
+    appid = str(appid or "")
+    if not appid.isdigit():
+        return None
+    if roots is None and appid in _tool_cache:
+        return _tool_cache[appid]
+    name = None
+    for steamapps in _library_dirs(roots if roots is not None else STEAM_ROOTS):
+        try:
+            data = parse_vdf((steamapps / f"appmanifest_{appid}.acf").read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        n = _get_ci(_get_ci(data, "AppState"), "name")
+        if isinstance(n, str) and n:
+            name = n
+            break
+    result = name if name and _TOOL_RE.match(name) else None
+    if roots is None:
+        _tool_cache[appid] = result
+    return result
+
+
 def parse_launch_options(text):
     """Separa variáveis, wrappers e argumentos de 'VAR=1 wrapper %command% args'."""
     text = text or ""
@@ -310,6 +366,10 @@ def capture(pid, proc="/proc"):
         return info
     found = find_launch_options(appid)
     if not found:
+        return info
+    if found["options"].strip() == "":
+        info.update(found=True, options="", options_mtime=found["mtime"], has_command=None, no_options=True,
+                    rows=[], wrappers=[], external=external_vars({}, env))
         return info
     parsed = parse_launch_options(found["options"])
     info.update(found=True, options=redact_home(found["options"]), options_mtime=found["mtime"],

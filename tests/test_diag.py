@@ -124,6 +124,27 @@ class GameDetectionTest(unittest.TestCase):
         self.assertEqual(tree, {100, 200, 300, 400})
         self.assertEqual(processes.game_display_name(200, self.tmp.name), "LOTF2.exe")
 
+    def test_proton_helper_with_tool_appid_is_not_the_game(self):
+        r = self.tmp.name
+        fake_proc(r, 600, "d3ddriverquery64.exe", "C:/windows/system32/d3ddriverquery64.exe", 500000)
+        (Path(r) / "600" / "environ").write_bytes(b"STEAM_COMPAT_APP_ID=4628710\0")
+        pid, tree = processes.find_game_pids(self.tmp.name, is_tool=lambda a: a == "4628710")
+        self.assertEqual(pid, 200)
+        self.assertIn(600, tree)
+        self.assertIn(200, tree)
+        # o nome também está em WINE_NOISE: ruído mesmo com AppID de jogo
+        pid, _t = processes.find_game_pids(self.tmp.name, is_tool=lambda a: False)
+        self.assertEqual(pid, 200)
+
+    def test_tool_appid_filter_alone(self):
+        r = self.tmp.name
+        fake_proc(r, 700, "Helper", "Z:/x/helper.exe", 500000)
+        (Path(r) / "700" / "environ").write_bytes(b"STEAM_COMPAT_APP_ID=4628710\0")
+        self.assertEqual(processes.find_game_pids(r, is_tool=lambda a: False)[0], 700)
+        pid, tree = processes.find_game_pids(r, is_tool=lambda a: a == "4628710")
+        self.assertEqual(pid, 200)
+        self.assertIn(700, tree)
+
     def test_launcher_and_helpers_are_never_the_game(self):
         import shutil
         shutil.rmtree(Path(self.tmp.name) / "200")
@@ -273,6 +294,31 @@ class LaunchRulesAndSummaryTest(unittest.TestCase):
         text = report.build_summary(s)
         self.assertIn("Comando da Steam não encontrado para o AppID 1501750", text)
         self.assertIn("Variáveis relevantes no processo: DXVK_HUD=fps", text)
+
+    def test_summary_no_options(self):
+        from gpm.diag import report
+        s = Session(collectors=[])
+        s.launch_info = self._info(has_command=None, no_options=True, rows=[], wrappers=[], options="",
+                                   external={"DXVK_HUD": "fps"})
+        text = report.build_summary(s)
+        self.assertIn("- O jogo não tem opções de inicialização na Steam.", text)
+        self.assertNotIn("O comando não tem %command%", text)
+        self.assertNotIn("| Item |", text)
+        self.assertIn("DXVK_HUD=fps", text)
+
+    def test_detector_no_options_emits_only_info(self):
+        from unittest import mock
+        s = Session(collectors=[])
+        info = self._info(has_command=None, no_options=True, rows=[], wrappers=[], options="", external={})
+        det = processes.GameDetector(s)
+        with mock.patch.object(processes.launch, "capture", return_value=info), \
+                mock.patch.object(processes, "find_game_pids", return_value=(5, {5})), \
+                mock.patch.object(processes, "game_display_name", return_value="g.exe"):
+            det.tick()
+        msgs = [e["msg"] for e in s.events]
+        self.assertIn("o jogo não tem opções de inicialização na Steam", msgs)
+        self.assertFalse(any("%command%" in m for m in msgs))
+        self.assertFalse(any(e["level"] == "warn" for e in s.events))
 
     def test_stop_writes_launch_json_without_full_env(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -588,6 +634,83 @@ class CpuStuckRuleTest(unittest.TestCase):
         st = report.cpu_freq_stats(rings, 4900)
         self.assertEqual(st, {"gameplay_max_mhz_p50": 2100, "max_mhz": 4900, "gpu_busy_p50": 60})
         self.assertIsNone(report.cpu_freq_stats({"game": rings["game"][:10], "cpu": rings["cpu"]}, 4900))
+
+
+def _stutter(detail, cause="memória"):
+    return {"src": "frames", "level": "stutter", "msg": "x", "mono": 1,
+            "data": {"causes": [{"cause": cause, "score": 0.6, "detail": detail}]}}
+
+
+class MemoryRuleTest(unittest.TestCase):
+    @staticmethod
+    def _titles(events, snap=None, mem=None):
+        from gpm.diag import rules
+        return {r["title"]: r for r in rules.build_recommendations(events, snap or {}, mem_stats=mem)}
+
+    FOLGADA = {"min_avail_mb": 19 * 1024, "total_mb": 32 * 1024, "swap_activity": False}
+
+    def test_major_faults_with_free_ram(self):
+        t = self._titles([_stutter("major faults +3.2k/s")] * 3, mem=self.FOLGADA)
+        self.assertNotIn("Pressão de memória", t)
+        self.assertIn("Leituras dos arquivos do jogo durante o jogo (major faults)", t)
+
+    def test_compaction_depends_on_defrag(self):
+        ev = [_stutter("major faults 900/s; compaction/allocation stall")] * 2
+        t = self._titles(ev, {"thp": {"defrag": "defer+madvise"}}, self.FOLGADA)
+        r = t["Stalls de compactação de memória (com RAM sobrando)"]
+        self.assertIn("echo defer | sudo tee", r["action"])
+        self.assertIn("2 stutters", r["why"])
+        self.assertIn("19 GB", r["why"])
+        self.assertIn("Leituras dos arquivos do jogo durante o jogo (major faults)", t)
+        t = self._titles(ev, {"thp": {"defrag": "defer"}}, self.FOLGADA)
+        self.assertIn("já está em defer", t["Stalls de compactação de memória (com RAM sobrando)"]["action"])
+
+    def test_low_ram_and_no_stats_keep_old_behaviour(self):
+        ev = [_stutter("major faults +3.2k/s")] * 3
+        self.assertIn("Pressão de memória", self._titles(ev, mem={"min_avail_mb": 500, "total_mb": 32768,
+                                                                    "swap_activity": False}))
+        t = self._titles(ev, mem=None)
+        self.assertIn("Pressão de memória", t)
+        self.assertNotIn("Leituras dos arquivos do jogo durante o jogo (major faults)", t)
+
+    def test_stats_builders(self):
+        from gpm.diag import report
+        rings = {"mem": [(i, {"avail_mb": 5000 - i, "pswpin_s": 0}) for i in range(12)]}
+        st = report.mem_stats_from(rings)
+        self.assertEqual(st["min_avail_mb"], 4989)
+        self.assertFalse(st["swap_activity"])
+        self.assertIsNone(report.mem_stats_from({"mem": rings["mem"][:5]}))
+
+
+class CpuThermalRuleTest(unittest.TestCase):
+    @staticmethod
+    def _rec(p50=92, frac=0.9, thermald=None):
+        from gpm.diag import rules
+        snap = {"cpu_power": {"thermald": thermald}}
+        cth = {"pkg_temp_p50": p50, "throttle_frac": frac, "samples": 100}
+        return [r for r in rules.build_recommendations([], snap, cpu_thermal=cth) if "limite térmico" in r["title"]]
+
+    def test_fires(self):
+        r = self._rec(thermald={"active": False})
+        self.assertEqual(len(r), 1)
+        self.assertIn("mediana 92°C", r[0]["title"])
+        self.assertIn("90% do tempo", r[0]["title"])
+        self.assertIn("thermald estava parado", r[0]["why"])
+        self.assertNotIn("thermald", self._rec(thermald={"active": True})[0]["why"])
+
+    def test_does_not_fire(self):
+        self.assertEqual(self._rec(p50=80), [])
+        self.assertEqual(self._rec(frac=0.2), [])
+        from gpm.diag import rules
+        self.assertEqual([r for r in rules.build_recommendations([], {}) if "limite térmico" in r["title"]], [])
+
+    def test_stats_builder(self):
+        from gpm.diag import report
+        rings = {"cpupower": [(i, {"pkg_temp_c": 92, "pkg_throttle_s": 90 if i % 10 else 0}) for i in range(40)]}
+        st = report.cpu_thermal_stats(rings)
+        self.assertEqual(st["pkg_temp_p50"], 92)
+        self.assertAlmostEqual(st["throttle_frac"], 0.9)
+        self.assertIsNone(report.cpu_thermal_stats({"cpupower": rings["cpupower"][:10]}))
 
 
 if __name__ == "__main__":

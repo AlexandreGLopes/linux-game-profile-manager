@@ -11,7 +11,9 @@ CLK_TCK = os.sysconf("SC_CLK_TCK")
 WINE_NOISE = {"services.exe", "winedevice.exe", "explorer.exe", "plugplay.exe", "svchost.exe", "rpcss.exe",
               "conhost.exe", "start.exe", "tabtip.exe", "wineserver", "reaper", "steam.exe", "winedbg.exe",
               "crashhandler.exe", "steamwebhelper.exe", "pressure-vessel", "xalia.exe", "iexplore.exe",
-              "rundll32.exe", "wineboot.exe", "unitycrashhandler64.exe"}
+              "rundll32.exe", "wineboot.exe", "unitycrashhandler64.exe", "d3ddriverquery64.exe",
+              "d3ddriverquery.exe", "wineconsole.exe", "cmd.exe", "powershell.exe", "msiexec.exe",
+              "vc_redist.x64.exe"}
 # lançadores do runtime da Steam: têm o .exe na linha de comando, mas não são o jogo
 LAUNCHERS = {"srt-bwrap", "bwrap", "pressure-vessel-wrap", "pv-adverb", "proton", "python3", "steam-launch-wr",
              "reaper", "sh", "bash", "gamemoderun", "mangohud", "gamescope"}
@@ -59,6 +61,19 @@ def proc_env_has(pid, key, proc="/proc"):
     return key.encode() + b"=" in data
 
 
+def proc_env_value(pid, key, proc="/proc"):
+    """Valor de uma variável do ambiente do processo, ou None se ausente/ilegível."""
+    try:
+        data = Path(f"{proc}/{pid}/environ").read_bytes()
+    except OSError:
+        return None
+    prefix = key.encode() + b"="
+    for item in data.split(b"\0"):
+        if item.startswith(prefix):
+            return item[len(prefix):].decode(errors="replace")
+    return None
+
+
 def game_display_name(pid, proc="/proc"):
     """Nome do .exe da linha de comando (ex.: LOTF2.exe); o comm costuma ser o nome da thread (GameThread)."""
     try:
@@ -72,8 +87,12 @@ def game_display_name(pid, proc="/proc"):
     return st.get("comm", "?")
 
 
-def find_game_pids(proc="/proc"):
-    """-> (pid_preferido_ou_None, {pids da árvore do jogo}). Procura STEAM_COMPAT_APP_ID no environ."""
+def find_game_pids(proc="/proc", is_tool=None):
+    """-> (pid_preferido_ou_None, {pids da árvore do jogo}). Procura STEAM_COMPAT_APP_ID no environ.
+    is_tool: função appid -> bool (padrão: launch.compat_tool_name); AppID de Proton/runtime não é o jogo."""
+    if is_tool is None:
+        def is_tool(appid):
+            return launch.compat_tool_name(appid) is not None
     tree, best, best_score = set(), None, -1
     for pid in list_pids(proc):
         if pid == SELF_PID or not proc_env_has(pid, "STEAM_COMPAT_APP_ID", proc):
@@ -92,6 +111,8 @@ def find_game_pids(proc="/proc"):
             continue
         if exe and exe[0].rsplit("/", 1)[-1].lower() in WINE_NOISE:
             continue
+        if is_tool(proc_env_value(pid, "STEAM_COMPAT_APP_ID", proc)):
+            continue  # auxiliar do Proton com o AppID do próprio Proton: fica na árvore, mas não é o jogo
         score = st["utime"] + st["stime"]
         if score >= best_score:
             best, best_score = pid, score
@@ -139,7 +160,9 @@ class GameDetector(Collector):
             what = "não chegou ao jogo" if r["status"] == "nao_chegou" else "chegou com outro valor"
             self.session.emit(self.src, "warn", f"{r['name']} está no comando da Steam mas {what}",
                               {"kind": "launch", "name": r["name"], "status": r["status"]})
-        if info["has_command"] is False:
+        if info.get("no_options"):
+            self.info("o jogo não tem opções de inicialização na Steam", {"appid": appid})
+        elif info["has_command"] is False:
             self.session.emit(self.src, "warn", "o comando da Steam não tem %command%: as variáveis não valem",
                               {"kind": "launch"})
 

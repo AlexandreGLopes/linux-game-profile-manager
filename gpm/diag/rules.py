@@ -14,7 +14,8 @@ def top_cause(stutter_events):
     return c.most_common()
 
 
-def build_recommendations(events, snapshot=None, profile=None, launch=None, game_names=None, cpu_freq=None):
+def build_recommendations(events, snapshot=None, profile=None, launch=None, game_names=None, cpu_freq=None,
+                         mem_stats=None, cpu_thermal=None):
     """-> [{'title','why','action'}]"""
     snapshot = snapshot or {}
     profile = profile or {}
@@ -42,13 +43,46 @@ def build_recommendations(events, snapshot=None, profile=None, launch=None, game
         recs.append({"title": "VRAM estourando",
                      "why": "A GTT (RAM usada pela GPU) cresceu durante os stutters: faltou VRAM.",
                      "action": "Reduza texturas/resolução ou desligue ray tracing."})
-    if causes["memória"] and not any(c.get("detail", "").startswith("GTT") for e in stutters for c in e["data"].get("causes", [])[:1]):
+    ram_folgada = False
+    if mem_stats and mem_stats.get("min_avail_mb") is not None:
+        limite = 2048
+        if mem_stats.get("total_mb"):
+            limite = max(2048, 0.10 * mem_stats["total_mb"])
+        ram_folgada = mem_stats["min_avail_mb"] >= limite
+    if causes["memória"] and not ram_folgada \
+            and not any(c.get("detail", "").startswith("GTT") for e in stutters for c in e["data"].get("causes", [])[:1]):
         sw = snapshot.get("swap", {})
         why = "Major faults/swap/compaction coincidiram com stutters."
         if not sw.get("active"):
             why += " Não há swap/zram ativo e pouca RAM livre faz o kernel descartar páginas do jogo."
         recs.append({"title": "Pressão de memória", "why": why,
                      "action": "Feche programas pesados, ative zram/swap e reduza swappiness; veja a aba Máquina → Kernel."})
+    elif ram_folgada:
+        livre_gb = mem_stats["min_avail_mb"] / 1024
+        def tem(e, prefixo):  # o detail junta vários textos com '; '
+            return any(c.get("cause") == "memória" and p.startswith(prefixo)
+                       for c in e["data"].get("causes", []) for p in c.get("detail", "").split("; "))
+        n_compact = sum(1 for e in stutters if tem(e, "compaction/allocation stall"))
+        n_major = sum(1 for e in stutters if tem(e, "major faults"))
+        if n_compact:
+            defrag = (snapshot.get("thp") or {}).get("defrag")
+            if defrag not in ("never", "defer"):
+                action = (f"O THP está com defrag={defrag}. Teste defrag=defer (o kernel compacta em segundo plano em "
+                          "vez de travar quem pediu memória): echo defer | sudo tee /sys/kernel/mm/transparent_hugepage/defrag. "
+                          "Vale até o próximo boot.")
+            else:
+                action = f"O defrag do THP já está em {defrag}; acompanhe se os stalls continuam."
+            recs.append({"title": "Stalls de compactação de memória (com RAM sobrando)",
+                         "why": f"{n_compact} stutters coincidiram com o kernel compactando memória para montar páginas grandes "
+                                f"(THP). Havia {livre_gb:.0f} GB livres: é fragmentação, não falta de RAM.",
+                         "action": action})
+        if n_major:
+            recs.append({"title": "Leituras dos arquivos do jogo durante o jogo (major faults)",
+                         "why": f"{n_major} stutters coincidiram com o jogo lendo dados do disco por páginas mapeadas "
+                                "(major faults). Havia RAM sobrando, então não é falta de memória: é o jogo carregando "
+                                "o mundo (streaming).",
+                         "action": "Não há o que ajustar na RAM. O que ajuda é CPU com folga para descomprimir esses dados "
+                                   "(veja as recomendações de CPU) e o jogo instalado num SSD NVMe."})
     jogo = {n.lower() for n in (game_names or ()) if n}
     ext = Counter()
     for e in warns:
@@ -100,6 +134,19 @@ def build_recommendations(events, snapshot=None, profile=None, launch=None, game
                       "e limite o FPS nos menus para não acumular calor.")
         recs.append({"title": f"CPU presa em ~{p50 / 1000:.1f} GHz durante o jogo (máximo da CPU: {mx / 1000:.1f} GHz), "
                               "com a GPU folgada", "why": why, "action": action})
+    if cpu_thermal and cpu_thermal["throttle_frac"] >= 0.5 and cpu_thermal["pkg_temp_p50"] >= 88:
+        t50, frac = cpu_thermal["pkg_temp_p50"], cpu_thermal["throttle_frac"]
+        why = ("A CPU passou boa parte do tempo se limitando pela temperatura (PROCHOT). O hardware se protege sozinho "
+               "e isso não danifica a CPU no curto prazo, mas o clock oscila e o notebook trabalha no limite.")
+        if (cp.get("thermald") or {}).get("active") is False:
+            why += " O thermald estava parado nesta sessão."
+        recs.append({"title": f"CPU no limite térmico durante a sessão (mediana {t50:.0f}°C, "
+                              f"limitação térmica em {frac * 100:.0f}% do tempo)",
+                     "why": why,
+                     "action": "Limite o FPS (aba Steam → MangoHud → Limitador), principalmente nos menus, onde o jogo roda "
+                               "muito acima do necessário. Melhore a refrigeração (notebook elevado ou base com ventoinha). "
+                               "Se o thermald foi parado para ganhar desempenho, considere usá-lo sem o modo --adaptive "
+                               "em vez de pará-lo."})
     if any(e["src"] == "kernel" and "split lock" in e["msg"].lower() for e in events):
         recs.append({"title": "Split lock detectado no kernel",
                      "why": "O kernel penaliza (trava) processos que fazem split locks, comum em jogos Windows/Proton.",

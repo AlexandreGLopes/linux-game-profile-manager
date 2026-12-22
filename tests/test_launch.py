@@ -173,6 +173,24 @@ class FpsLimitTest(unittest.TestCase):
         self.assertIsNone(f({}))
 
 
+class CompatToolNameTest(unittest.TestCase):
+    def setUp(self):
+        launch._tool_cache.clear()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "Steam"
+        shutil.copytree(FIXTURES, self.root)
+        vdf = self.root / "steamapps" / "libraryfolders.vdf"
+        vdf.write_text(vdf.read_text().replace("@ROOT@", str(self.root)))
+
+    def test_tools_and_games(self):
+        r = [self.root]
+        self.assertIsNone(launch.compat_tool_name("1501750", r))      # jogo
+        self.assertEqual(launch.compat_tool_name("4628710", r), "Proton 11.0")
+        self.assertEqual(launch.compat_tool_name(1628350, r), "Steam Linux Runtime 3.0 (sniper)")  # 2a biblioteca
+        self.assertIsNone(launch.compat_tool_name("999999", r))       # sem manifesto
+
+
 class CaptureTest(unittest.TestCase):
     def test_capture_without_appid_keeps_only_filtered_env(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -182,6 +200,26 @@ class CaptureTest(unittest.TestCase):
             info = launch.capture(7, tmp)
             self.assertFalse(info["found"])
             self.assertEqual(info["env"], {"DXVK_HUD": "fps"})
+
+    def _capture_with_options(self, options):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp) / "7"
+            d.mkdir()
+            (d / "environ").write_bytes(b"STEAM_COMPAT_APP_ID=555\0DXVK_HUD=fps\0")
+            with mock.patch.object(launch, "find_launch_options", return_value={"options": options, "mtime": 1.0}):
+                return launch.capture(7, tmp)
+
+    def test_capture_empty_options_is_not_missing_command(self):
+        info = self._capture_with_options("")
+        self.assertTrue(info["found"])
+        self.assertTrue(info["no_options"])
+        self.assertIsNone(info["has_command"])
+        self.assertEqual(info["rows"], [])
+        self.assertEqual(info["external"], {"DXVK_HUD": "fps"})
+        info = self._capture_with_options("-windowed")
+        self.assertFalse(info.get("no_options"))
+        self.assertIs(info["has_command"], False)
 
 
 if __name__ == "__main__":

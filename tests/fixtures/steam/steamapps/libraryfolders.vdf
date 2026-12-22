@@ -1,0 +1,11 @@
+"libraryfolders"
+{
+	"0"
+	{
+		"path"		"@ROOT@"
+	}
+	"1"
+	{
+		"path"		"@ROOT@/library2"
+	}
+}
