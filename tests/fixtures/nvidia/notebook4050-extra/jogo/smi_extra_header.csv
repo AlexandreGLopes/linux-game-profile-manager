@@ -1,0 +1,2 @@
+enforced.power.limit [W], power.limit [W], power.default_limit [W], power.draw [W], clocks.default_applications.graphics [MHz], clocks.max.graphics [MHz], clocks.current.graphics [MHz]
+60.00 W, [N/A], 60.00 W, 48.40 W, [N/A], 3105 MHz, 2460 MHz
