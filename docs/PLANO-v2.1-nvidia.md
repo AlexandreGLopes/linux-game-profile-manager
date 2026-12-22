@@ -80,6 +80,37 @@ Coleta pedida ao usuário (o implementador **para aqui** e espera):
 
 As fixtures revisadas vão para `tests/fixtures/nvidia/<máquina>-<sessão>/`.
 
+### 1.1 Resultado da fase 0 (notebook) e coleta extra
+
+Coletado em 2026-12-22 (commit `9b3c589`): Zorin OS 18.2, kernel 7.0.0-56, GNOME 46, driver 580.196.07, RTX 4050
+Laptop (`card1`, `0000:01:00.0`) + Intel (`card2`), PRIME on-demand e nvidia, Wayland e X11, ocioso e em jogo.
+
+| Achado | Consequência no plano |
+|---|---|
+| Campo de throttle `clocks_event_reasons.active`, formato `0x0000000000000024` | Confirma a seção 2.2 |
+| `modeset`/`fbdev` do sysfs: `Permission denied` sem root | `modeset()` por inferência (seção 2.2) |
+| `runtime_status` sempre `active`, também ocioso em on-demand | Teste do `runtime_suspended` com fixture sintética |
+| `power.limit` e `fan.speed` `[N/A]`; mín./padrão/máx. preenchidos (5/60/75 W) | `enforced.power.limit` (seção 2.2) |
+| `SUPPORTED_CLOCKS` cortado pelo `head -60` | Coleta extra em CSV; mínimo do `GAME_LOCK` na seção 2.3 |
+| `nvidia-settings` funciona em X11; em Wayland responde `No targets match`. PowerMizer = 0, aceita 0, 1 e 2 | Confirma a seção 5 |
+| `power/control`: `on` em PRIME nvidia, `auto` em on-demand | Mostrar no estado do painel; não muda lógica |
+
+Coleta extra (commit `6839cdb`, `tests/fixtures/nvidia/notebook4050-extra/{ocioso,jogo}/`):
+
+| Campo | Ocioso | Jogo | Consequência |
+|---|---|---|---|
+| `enforced.power.limit` | 60 W | 60 W | Confirma a seção 2.2 |
+| `power.limit` | `[N/A]` | `[N/A]` | Aviso de limite só quando preenchido |
+| `clocks.default_applications.graphics` | `[N/A]` | `[N/A]` | Mínimo do `GAME_LOCK` escolhido pelo usuário (seção 2.3) |
+| `supported_clocks.csv` | 790 pares; gráfico de 210 a 3105 MHz em todos os clocks de memória ≥ 810 MHz | igual | Fonte do combo da seção 2.3 |
+
+O `scripts/collect-nvidia.sh` passa a incluir `enforced.power.limit` e `clocks.default_applications.graphics` na
+lista de campos.
+
+Ajustes no script (junto com a fase 1): adicionar os dois campos; trocar o `head -60` por
+`nvidia-smi --query-supported-clocks=mem,gr --format=csv` (completo, em CSV); e pôr `nvidia-fixtures*` no
+`.gitignore`, para coletas ainda não revisadas não entrarem num commit por engano.
+
 ---
 
 ## 2. Fase 1: `gpm/gpu/nvidia.py` (sem Gtk) e detecção
@@ -99,9 +130,16 @@ As fixtures revisadas vão para `tests/fixtures/nvidia/<máquina>-<sessão>/`.
 SMI = "nvidia-smi"
 FIELDS = ["index", "name", "driver_version", "pci.bus_id", "pstate", "utilization.gpu", "utilization.memory",
           "clocks.gr", "clocks.mem", "clocks.max.gr", "clocks.max.mem", "memory.used", "memory.total",
-          "temperature.gpu", "power.draw", "power.limit", "power.default_limit", "power.min_limit",
-          "power.max_limit", "fan.speed", "<campo de motivos de throttle>"]
+          "temperature.gpu", "power.draw", "power.limit", "enforced.power.limit", "power.default_limit",
+          "power.min_limit", "power.max_limit", "clocks.default_applications.graphics", "fan.speed",
+          "<campo de motivos de throttle>"]
 ```
+
+- **Potência (revisado após a fase 0):** no notebook, `power.limit` (limite pedido) vem `[N/A]` no CSV, embora o
+  `-q` mostre 60 W. O limite em vigor é `enforced.power.limit` (o "Current Power Limit" do `-q`). Regras:
+  `power_cap = enforced.power.limit`, ou `power.limit` se o primeiro vier `None`. **Não ler o `nvidia-smi -q`**
+  (texto livre, frágil). `power.min_limit`, `power.default_limit` e `power.max_limit` vêm preenchidos no notebook
+  (5/60/75 W) e alimentam o campo de limite da UI.
 
 - **Motivos de throttle:** drivers novos chamam o campo `clocks_event_reasons.active`; antigos,
   `clocks_throttle_reasons.active`. Escolher pelo `--help-query-gpu` (fixture `smi_help_query.txt`), uma vez por
@@ -128,17 +166,43 @@ FIELDS = ["index", "name", "driver_version", "pci.bus_id", "pstate", "utilizatio
   (`busy`, `sclk`, `mclk`, `vram_used`, `vram_total` em bytes, `temps`, `power`, `power_cap`, `fan`), mais
   `pstate`, `reasons`, `power_limits` (min/default/max), `driver`, `name`. Bloqueante: chamar em thread.
 - `driver_version()` lê `/proc/driver/nvidia/version` (sem subprocess).
-- `modeset()` → `True/False/None` de `/sys/module/nvidia_drm/parameters/modeset` (`Y`/`N`).
+- `modeset()` → `(valor, origem)`, com `valor` em `True/False/None`. **Revisado após a fase 0:** o arquivo
+  `/sys/module/nvidia_drm/parameters/modeset` não é legível sem root no driver 580. Não usar o helper root para isso
+  (pediria senha só para ler). Ordem de decisão, parando na primeira que responder:
+  1. o arquivo do sysfs, se for legível (`Y`/`N`) → origem `"sysfs"`;
+  2. `nvidia-drm.modeset=` ou `nvidia_drm.modeset=` em `/proc/cmdline` (a linha de comando do kernel vence o
+     modprobe.d) → origem `"cmdline"`;
+  3. `options nvidia-drm modeset=` / `options nvidia_drm modeset=` nos `*.conf` de `/etc/modprobe.d/`,
+     `/run/modprobe.d/`, `/usr/lib/modprobe.d/` e `/lib/modprobe.d/` (o último lido vence; ignorar linhas com `#`)
+     → origem `"modprobe.d"`;
+  4. driver ≥ 560 → `True`, origem `"padrão do driver"` (a partir do 560 o padrão do `modeset` passou a ser 1);
+  5. senão `None`, origem `"desconhecido"`.
+  O aviso de "modeset desligado" só aparece com `False`; com `None`, a UI mostra "não verificado" sem aviso.
+  Testes com arquivos falsos para cada caminho (passar as raízes como parâmetro, como o `drm_root`).
 - `runtime_suspended(pci_bus)` → `True` se `power/runtime_status` for `suspended`. **Não chamar `nvidia-smi` quando
-  for `True`** (acordaria a dGPU); nesse caso devolver `{"suspended": True}`.
+  for `True`** (acordaria a dGPU); nesse caso devolver `{"suspended": True}`. Ler o `runtime_status` não acorda a
+  placa. **Revisado após a fase 0:** em nenhuma coleta a dGPU estava suspensa (inclusive em on-demand ociosa, P8,
+  ~1,5 W), então o teste usa uma fixture sintética (`runtime_status: suspended`). A proteção continua: não custa
+  nada e vale para máquinas em que o RTD3 funciona.
 
 ### 2.3 Escrita (via helper, fase 3)
 
 - `lock_clocks(min_mhz, max_mhz)`, `reset_clocks()`, `set_power_limit(watts)`, todos via `run_helper` (mesma
   função do `amd.py`; mover `run_helper`/`helper_available`/`HELPER` para `gpm/gpu/helper.py` e importar dos dois).
-- `GAME_LOCK` = travar o clock gráfico entre o clock base e o máximo suportado (`clocks.max.gr`), o equivalente ao
-  nível `high` da AMD. O mínimo vem da fixture de `SUPPORTED_CLOCKS`; se não houver como obter, a ação fica
-  desabilitada com tooltip explicando.
+- `GAME_LOCK` = travar o clock gráfico entre o clock base e o máximo (`clocks.max.gr`), o equivalente ao nível
+  `high` da AMD: a GPU nunca cai abaixo do clock base durante o jogo, mas continua livre para subir.
+  **Revisado após a coleta extra:** o mínimo é `clocks.default_applications.graphics` (clock base, vem no mesmo
+  CSV) **quando vier preenchido** (esperado em placas de desktop). No notebook ele vem `[N/A]`, e a lista de clocks
+  suportados vai até 210 MHz mesmo com a memória no máximo, então não há um clock base que dê para deduzir. Nesse
+  caso, **não inventar um mínimo** (nada de porcentagem do máximo):
+  - a UI mostra um combo "Clock mínimo no modo jogo" preenchido com os clocks gráficos suportados no maior clock
+    de memória (`nvidia-smi --query-supported-clocks=mem,gr --format=csv,noheader,nounits`, parser
+    `parse_supported_clocks()` em `nvidia.py`, testado com `notebook4050-extra/*/supported_clocks.csv`);
+  - o combo começa vazio e "NVIDIA modo jogo" fica desabilitado até o usuário escolher, com o tooltip: "Escolha um
+    valor perto do clock que a GPU atinge em jogo (veja a linha da GPU no Diagnóstico). O driver não informa o
+    clock base desta placa.";
+  - a escolha fica salva em `machine_state.json` (`nvidia_game_min_clock`).
+  Se o mínimo for maior ou igual ao máximo, a ação fica desabilitada.
 
 ### 2.4 Testes (`tests/test_nvidia.py`)
 
@@ -185,7 +249,9 @@ campo de throttle, `nouveau` detectado, `runtime_suspended`.
   - `nvidia-drm.modeset` desligado (necessário para Wayland e gamescope);
   - sessão Wayland com driver < 555 (sem explicit sync; flicker/stutter). **Confirmar** a versão mínima e a do
     Mutter na doc da NVIDIA/GNOME antes de escrever o texto; se não confirmar, não inclua o aviso;
-  - limite de potência abaixo do padrão (`power.limit < power.default_limit`);
+  - limite de potência pedido abaixo do padrão (`power.limit < power.default_limit`), **só quando `power.limit`
+    não for `None`**. Não comparar `enforced.power.limit` com o padrão: ele cai sozinho na bateria ou com calor, e
+    isso não é configuração errada do usuário;
   - GPU NVIDIA usando `nouveau`.
 - `config.py`: `nvidia_temp_c: float = 87.0`.
 - Testes: coletor com um "processo" falso que devolve as linhas de `smi_loop.csv`; avisos disparando com linhas
@@ -288,7 +354,9 @@ Seção gamescope: acrescentar ao tooltip de "Usar gamescope" que na NVIDIA ele 
 
 Roteiro por sessão disponível (Wayland e, se houver, X11) e por modo PRIME:
 
-1. Abrir o app com a dGPU ociosa: o painel NVIDIA **não** pode acordá-la (conferir `runtime_status` antes e depois).
+1. Abrir o app com a dGPU ociosa e conferir que o painel não roda `nvidia-smi` quando `runtime_status` é
+   `suspended`. Neste notebook a dGPU não chegou a suspender na fase 0; se continuar `active`, o teste vale só como
+   "o app não quebra", e a proteção fica coberta pelo teste unitário.
 2. "Ler agora", "NVIDIA modo jogo", "Restaurar NVIDIA" (pede senha). Conferir com `nvidia-smi -q -d CLOCK`.
 3. Em X11: PowerMizer/VBlank/AllowFlipping como na v1.8. Em Wayland: desabilitados com o aviso.
 4. Diagnóstico com jogo real, ~5 min: linha da GPU na aba, avisos, `summary.md` exportado.
