@@ -260,6 +260,33 @@ class Correlate(unittest.TestCase):
         self.assertEqual(causes[0]["cause"], "desconhecida")
 
 
+class AmdKinds(unittest.TestCase):
+    def amd_events(self, **vals):
+        """Roda um tick do GpuAmdCollector com leituras falsas e devolve os eventos emitidos."""
+        session = Session(collectors=[])
+        c = GpuAmdCollector(session)
+        c.th, c.max_sclk, c.gtt_hist = session.thresholds, 0, []
+        base = {"level": "high", "sclk": 2000, "mclk": 1000, "busy": 50, "vram_used": 0, "vram_total": 0, "gtt_used": 0,
+                "profile": "", "temps": {}, "power": None, "power_cap": None}
+        base.update(vals)
+        c.reader = mock.Mock(read=lambda: base)
+        c.tick()
+        return session.events
+
+    def test_powercap_and_temp_carry_kind(self):
+        ev = self.amd_events(power=100, power_cap=100)
+        self.assertEqual([e["data"].get("kind") for e in ev if e["level"] == "warn"], ["powercap"])
+        ev = self.amd_events(temps={"junction": 105})
+        self.assertEqual([e["data"].get("kind") for e in ev if e["level"] == "warn"], ["temp"])
+
+    def test_amd_powercap_limits_gpu_in_stutter_window(self):
+        ev = self.amd_events(power=100, power_cap=100)
+        t = ev[0]["mono"]
+        causes, ctx = correlate.correlate(t, {"gpu": [(t, {"busy": 50})]}, ev, Thresholds())
+        self.assertEqual(causes[0]["cause"], "gpu")
+        self.assertIn("GPU limitada (potência/térmico)", ctx)
+
+
 class SnapshotNvidia(unittest.TestCase):
     def test_warnings(self):
         snap = {"monitors": [], "vrr": True, "ntsync": True,

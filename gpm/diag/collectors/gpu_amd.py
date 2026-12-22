@@ -40,6 +40,7 @@ class GpuAmdCollector(Collector):
             self.warn("gtt", f"GTT crescendo +{vals['gtt_mb'] - min(self.gtt_hist)} MB (VRAM estourando para a RAM)",
                       {"gtt_mb": vals["gtt_mb"]}, cooldown=15)
         if vals.get("junction_c") and vals["junction_c"] > self.th.junction_c:
-            self.warn("temp", f"junction {vals['junction_c']:.0f}°C (> {self.th.junction_c:.0f}°C)")
+            self.warn("temp", f"junction {vals['junction_c']:.0f}°C (> {self.th.junction_c:.0f}°C)", {"kind": "temp"})
         if s["power"] and s["power_cap"] and s["power"] >= 0.98 * s["power_cap"]:
-            self.warn("powercap", f"GPU no limite de potência ({s['power']:.0f}/{s['power_cap']:.0f} W)", cooldown=30)
+            self.warn("powercap", f"GPU no limite de potência ({s['power']:.0f}/{s['power_cap']:.0f} W)",
+                      {"kind": "powercap"}, cooldown=30)
