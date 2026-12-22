@@ -149,6 +149,17 @@ def runtime_suspended(pci_bus, pci_root=PCI_ROOT):
         return None
 
 
+def runtime_control(pci_bus, pci_root=PCI_ROOT):
+    """'auto' (RTD3 permitido) ou 'on' (sempre ligada), de power/control; None se ilegível."""
+    if not pci_bus:
+        return None
+    try:
+        with open(f"{pci_root}/{normalize_bus(pci_bus)}/power/control") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
 # ---- campos e parsing do nvidia-smi ----
 
 def select_fields(help_text: str):
@@ -256,13 +267,14 @@ def stats_from_values(v):
     }
 
 
-def read_stats(index=0, pci_bus=None, runner=run_smi, drm_root="/sys/class/drm", pci_root=PCI_ROOT):
+def read_stats(index=0, pci_bus=None, runner=run_smi, drm_root="/sys/class/drm", pci_root=PCI_ROOT, check_suspended=True):
     """Leitura única da GPU. Bloqueante: chamar em thread.
 
     dGPU suspensa -> {"suspended": True} sem chamar o nvidia-smi. Falha -> {"error": mensagem}.
+    check_suspended=False só para leitura pedida explicitamente pelo usuário (botão "Ler agora").
     """
     bus = pci_bus or find_pci_bus(drm_root)
-    if runtime_suspended(bus, pci_root):
+    if check_suspended and runtime_suspended(bus, pci_root):
         return {"suspended": True}
     fields = list(query_fields())
     try:
@@ -299,6 +311,15 @@ def graphics_clocks_at_max_memory(pairs):
     return sorted({g for m, g in pairs if m == top}, reverse=True)
 
 
+def read_supported_clocks(index=0, runner=run_smi):
+    """Clocks gráficos suportados no maior clock de memória (MHz, decrescente); [] se falhar. Consulta a GPU."""
+    try:
+        out = runner(["-i", str(index), "--query-supported-clocks=mem,gr", "--format=csv,noheader,nounits"])
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return graphics_clocks_at_max_memory(parse_supported_clocks(out))
+
+
 def game_lock_range(max_gr, base_clock=None, chosen_min=None):
     """(min, max) MHz do 'modo jogo', ou None (ação desabilitada).
 
@@ -323,3 +344,48 @@ def reset_clocks(index=0):
 
 def set_power_limit(watts, index=0):
     return run_helper(["nvidia-power-limit", str(int(index)), str(int(watts))])
+
+
+# ---- apresentação (pura, usada pelo painel) ----
+
+def format_stats(s, static=None):
+    """Linhas de texto do estado da GPU. `static` = dict com session, prime, modeset (valor, origem), control."""
+    static = static or {}
+    if s.get("suspended"):
+        lines = ["dGPU em repouso (economia de energia). Ler agora acorda a placa."]
+    elif s.get("error"):
+        lines = [f"Erro ao ler a GPU: {s['error']}"]
+    else:
+        def n(v, fmt="{}", unit=""):
+            return fmt.format(v) + unit if v is not None else "?"
+        gib = 1024 ** 3
+        temp = s["temps"].get("gpu")
+        power = n(s["power"], "{:.0f}", " W") + (f" / {s['power_cap']:.0f} W" if s["power_cap"] is not None else "")
+        reasons = ", ".join(reason_texts(s["reasons"])) or "nenhum"
+        lines = [
+            f"{s['name']}  ·  driver {s['driver']}  ·  pstate {s['pstate'] or '?'}",
+            f"clock gráfico {n(s['sclk'])} MHz (máx. {n(s['sclk_max'])}) · memória {n(s['mclk'])} MHz · uso {n(s['busy'])}%",
+            f"VRAM {n(s['vram_used'] and s['vram_used'] / gib, '{:.1f}')}/{n(s['vram_total'] and s['vram_total'] / gib, '{:.1f}')} GB"
+            f" · temperatura {n(temp, '{:.0f}', ' °C')} · potência {power}",
+            f"motivos de throttle: {reasons}",
+        ]
+    extra = format_static(static)
+    if extra:
+        lines.append(extra)
+    return lines
+
+
+def format_static(static):
+    """Linha com modeset, sessão, prime-select e power/control (ou '' se não houver nada)."""
+    extra = []
+    if "modeset" in static:
+        value, source = static["modeset"]
+        shown = {True: "ligado", False: "desligado", None: "não verificado"}[value]
+        extra.append(f"nvidia-drm.modeset: {shown} ({source})")
+    if static.get("session"):
+        extra.append(f"sessão: {static['session']}")
+    if static.get("prime"):
+        extra.append(f"prime-select: {static['prime']}")
+    if static.get("control"):
+        extra.append(f"power/control: {static['control']}")
+    return " · ".join(extra)

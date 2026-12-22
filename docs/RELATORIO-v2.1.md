@@ -1,7 +1,7 @@
 # Game Profile Manager v2.1: relatório de implementação
 
 Plano de origem: [PLANO-v2.1-nvidia.md](PLANO-v2.1-nvidia.md). **Em andamento**: este arquivo é atualizado a cada
-fase e fechado ao fim da fase 6. Fases concluídas até aqui: 0 a 3 (uma por commit, ver `git log`).
+fase e fechado ao fim da fase 6. Fases concluídas até aqui: 0 a 4 (uma por commit, ver `git log`).
 
 ## 1. O que foi feito
 
@@ -11,6 +11,7 @@ fase e fechado ao fim da fase 6. Fases concluídas até aqui: 0 a 3 (uma por com
 | 1 | `gpm/gpu/nvidia.py` (leitura via `nvidia-smi`, throttle, modeset, runtime PM, clocks suportados, escrita via helper); detecção de driver e barramento; `run_helper` compartilhado | `gpm/gpu/nvidia.py`, `gpm/gpu/helper.py`, `gpm/hardware.py` |
 | 2 | Coletor de GPU NVIDIA (um processo `nvidia-smi -lms`), escolha do coletor por fabricante, correlação (GPU quente/limitada, também para AMD), snapshot e avisos | `gpm/diag/collectors/gpu_nvidia.py`, `session.py`, `correlate.py`, `snapshot.py` |
 | 3 | Helper root renomeado para `gpm-helper`, com `nvidia-lock-clocks`, `nvidia-reset-clocks` e `nvidia-power-limit`; `install.sh` remove o nome antigo | `helpers/gpm-helper`, `install.sh`, `gpm/tools/deps.py` |
+| 4 | `NvidiaPanel` na aba Máquina (estado ao vivo, modo jogo, restaurar, limite de potência, subseção X11/nvidia-settings); todo o código NVIDIA saiu de `machine_tab.py` (779 para 288 linhas); combos do AMD e do NVIDIA passam a mostrar o valor atual da placa | `gpm/tabs/nvidia_panel.py`, `gpm/tabs/machine_tab.py`, `gpm/tabs/amd_panel.py`, `tests/test_gui_machine.py` |
 
 ## 2. O que ficou de fora e por quê
 
@@ -19,3 +20,25 @@ fase e fechado ao fim da fase 6. Fases concluídas até aqui: 0 a 3 (uma por com
   confirmada. Nesta máquina (GNOME 46, driver 580) o aviso nem dispararia. Decisão do revisor: fica fora da v2.1.
 
 (As demais exclusões das fases 4 a 6 entram aqui quando forem feitas.)
+
+## 3. Decisões tomadas pelo implementador (o plano não cobria)
+
+- **Fase 4, clock mínimo do modo jogo:** a placa não informa o travamento em vigor (`-lgc` não aparece em nenhum campo
+  das fixtures). O combo "Clock mínimo" mostra o mínimo que o app travou (`nvidia_previous.locked`); sem trava, mostra
+  a escolha salva (`nvidia_game_min_clock`). É o valor que o app conhece, não uma leitura da placa.
+- **Fase 4, sincronização dos combos:** nas leituras periódicas os combos só são sincronizados na primeira leitura,
+  depois de cada ação e quando o valor da placa muda por fora. Sincronizar a cada segundo desfaria a escolha que o
+  usuário ainda não aplicou.
+- **Fase 4, restaurar:** `Restaurar NVIDIA` roda `nvidia-reset-clocks` e, só se o app mudou o limite de potência,
+  `nvidia-power-limit` com o valor anterior. São dois comandos do helper, então com esse segundo passo há dois pedidos de
+  senha. O limite anterior só é gravado (`nvidia_previous.power_limit`) depois que a mudança dá certo.
+- **Fase 4, `nvidia-settings`:** uma barreira única (`_require_x11`) vale para todos os métodos; sessão desconhecida
+  conta como X11, só `wayland` bloqueia. Em Wayland a subseção fica desabilitada com o texto do plano.
+
+## 4. Testes reais
+
+- **Desktop AMD (feito pelo usuário):** com o `gpm-helper` instalado pelo `install.sh`, "AMD modo jogo" e "Restaurar AMD"
+  funcionaram com `pkexec`, conferido no sysfs.
+- **Fase 4 (automático):** a aba Máquina foi montada fora da tela (`Gtk.OffscreenWindow`, HOME temporário) com vendor
+  `amd` (máquina real), `nvidia`/`intel` em Wayland e em X11 (GPU simulada com as fixtures reais) e com `nouveau`, sem
+  exceção. Em Wayland nenhum `nvidia-settings` é executado, nem forçando o clique.

@@ -68,6 +68,8 @@ class AmdPanel:
                 b.set_tooltip_text("Rode o install.sh (helper root não instalado).")
 
         self._profiles_filled = False
+        self._shown = (None, None)   # (nível, perfil) que a placa tinha na última vez que os combos foram sincronizados
+        self._force_sync = True
         self.refresh()
         GLib.timeout_add(1000, self._tick)
 
@@ -77,14 +79,29 @@ class AmdPanel:
             self.refresh()
         return True
 
+    def _sync_controls(self, s):
+        """Os combos mostram o valor atual da placa, não o último escolhido.
+
+        Sincroniza na primeira leitura, depois de cada ação e quando o valor muda por fora. Numa leitura
+        periódica sem mudança não mexe, para não desfazer uma escolha que o usuário ainda não aplicou.
+        """
+        now = (s["level"], s["profile"])
+        if self._force_sync or now != self._shown:
+            if s["level"] and self.level_combo.set_active_id(s["level"]) is False:
+                self.level_combo.set_active(-1)   # nível fora da lista: não mostra um valor que não é o da placa
+            if s["profile"]:
+                self.profile_combo.set_active_id(s["profile"])
+            self._shown = now
+            self._force_sync = False
+
     def refresh(self):
         s = amd.read_stats(self.card)
         self.stats = s
         if not self._profiles_filled and s["profiles"]:
             for idx, name, _a in s["profiles"]:
                 self.profile_combo.append(name, name)
-            self.profile_combo.set_active_id(s["profile"] or s["profiles"][0][1])
             self._profiles_filled = True
+        self._sync_controls(s)
 
         def gib(v):
             return f"{v / GIB:.1f}" if v is not None else "?"
@@ -120,6 +137,7 @@ class AmdPanel:
 
     def _done(self, ok, msg, ok_msg, pairs):
         self._set_busy(False)
+        self._force_sync = True   # depois de cada ação, os combos voltam a mostrar o valor real da placa
         self.refresh()
         if ok:
             self.set_status(ok_msg)

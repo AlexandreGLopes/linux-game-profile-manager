@@ -185,6 +185,54 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(s["driver"], "580.196.07")
 
 
+class Presentation(unittest.TestCase):
+    def stats(self):
+        d = SETS[[f"{x.parent.name}/{x.name}" for x in SETS].index("notebook4050-ondemand-wayland/jogo")]
+        v = nvidia.parse_query(read(d / "smi_query.csv").splitlines()[0], fields_of(d))
+        v["enforced.power.limit"] = 60.0
+        return nvidia.stats_from_values(v)
+
+    def test_format_stats(self):
+        text = "\n".join(nvidia.format_stats(self.stats(), {"modeset": (True, "padrão do driver"), "session": "wayland",
+                                                         "prime": "on-demand", "control": "auto"}))
+        for needle in ("RTX 4050", "580.196.07", "pstate P0", "2460 MHz", "uso 54%", "4.1/6.0 GB", "68 °C",
+                       "44 W / 60 W", "motivos de throttle: nenhum", "nvidia-drm.modeset: ligado (padrão do driver)",
+                       "sessão: wayland", "prime-select: on-demand", "power/control: auto"):
+            self.assertIn(needle, text)
+
+    def test_format_stats_states(self):
+        self.assertIn("em repouso", nvidia.format_stats({"suspended": True})[0])
+        self.assertIn("Erro ao ler a GPU: x", nvidia.format_stats({"error": "x"})[0])
+        self.assertIn("não verificado", nvidia.format_static({"modeset": (None, "desconhecido")}))
+        self.assertEqual(nvidia.format_static({}), "")
+
+    def test_runtime_control(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t) / "0000:01:00.0" / "power"
+            p.mkdir(parents=True)
+            (p / "control").write_text("auto\n")
+            self.assertEqual(nvidia.runtime_control("0000:01:00.0", t), "auto")
+            self.assertIsNone(nvidia.runtime_control("0000:09:00.0", t))
+        self.assertIsNone(nvidia.runtime_control(None))
+
+    def test_read_supported_clocks(self):
+        csv = read(EXTRA / "jogo" / "supported_clocks.csv")
+        self.assertEqual(nvidia.read_supported_clocks(0, runner=lambda a: csv)[0], 3105)
+
+        def boom(a):
+            raise OSError("x")
+        self.assertEqual(nvidia.read_supported_clocks(0, runner=boom), [])
+
+    def test_read_stats_force_ignores_suspended(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t) / "0000:01:00.0" / "power"
+            p.mkdir(parents=True)
+            (p / "runtime_status").write_text("suspended\n")
+            runner = lambda a: "0, n, 1.0, 00000000:01:00.0\n"  # noqa: E731
+            self.assertEqual(nvidia.read_stats(0, "0000:01:00.0", runner, pci_root=t), {"suspended": True})
+            self.assertNotIn("suspended", nvidia.read_stats(0, "0000:01:00.0", runner, pci_root=t, check_suspended=False))
+
+
 class RuntimePM(unittest.TestCase):
     def make(self, status):
         t = tempfile.TemporaryDirectory()

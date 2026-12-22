@@ -163,6 +163,7 @@ class GpuNvidiaCollectorTest(unittest.TestCase):
         s, c = make([])
         c.proc = None
         c._spawn = lambda: FakeProc([line()])
+        self.addCleanup(s.stop_event.set)   # solta a thread que mata o processo ao parar
         with mock.patch.object(nvidia, "runtime_suspended", return_value=False):
             c.tick()
         self.assertEqual(s.latest["gpu"]["pstate"], BASE["pstate"])
