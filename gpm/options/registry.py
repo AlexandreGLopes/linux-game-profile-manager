@@ -492,6 +492,25 @@ vc("vkd3d_descriptor_qa_checks", "descriptor_qa_checks",
 flag("dxvk_enable_nvapi", "DXVK_ENABLE_NVAPI=1", "nvidia", "DXVK_ENABLE_NVAPI=1",
      "Habilita o NVAPI no DXVK (necessário para DLSS em alguns jogos). Lido pelos scripts do Proton instalados.",
      vendors=NV)
+flag("proton_dlss_indicator", "PROTON_DLSS_INDICATOR=1", "nvidia", "PROTON_DLSS_INDICATOR=1",
+     "Mostra na tela o indicador do DLSS e do Frame Generation (o Proton define "
+     "DXVK_NVAPI_SET_NGX_DEBUG_OPTIONS=DLSSIndicator=1024,DLSSGIndicator=2). Útil para conferir se o DLSS está ativo. "
+     "Fonte: scripts do GE-Proton10-34 e do proton-cachyos-11.0 (PROTON_DLSS_INDICATOR); o Proton da Valve não foi verificado.",
+     vendors=NV)
+flag("proton_dlss_upgrade", "PROTON_DLSS_UPGRADE=1", "nvidia", "PROTON_DLSS_UPGRADE=1",
+     "Atualiza automaticamente os DLLs do DLSS do jogo para a versão padrão do Proton (baixa os arquivos na primeira "
+     "execução: precisa de internet) e pode mudar a imagem ou quebrar jogos; teste um de cada vez. "
+     "Fonte: protonfixes/upscalers.py do GE-Proton10-34 e do proton-cachyos-11.0 (PROTON_DLSS_UPGRADE); "
+     "o Proton da Valve não foi verificado.",
+     vendors=NV)
+_add(key="nvapi_drs_enabled", value_key="nvapi_drs_settings", label="DXVK_NVAPI_DRS_SETTINGS",
+     value_label="Valor:", section="nvidia", kind="flag_text",
+     default=(False, ""), absent=(False, ""), width=30, vendors=NV,
+     tooltip=("Passa configurações do driver (DRS) ao dxvk-nvapi, no formato configuração=valor separadas por vírgula. "
+              "Exemplo: NGX_DLSS_FG_OVERRIDE=on (nome e valor sem diferenciar maiúsculas). Os nomes aceitos estão no "
+              "README do dxvk-nvapi. Fonte: README do dxvk-nvapi (jp7677/dxvk-nvapi). Presente no nvapi do "
+              "proton-cachyos-11.0; o do GE-Proton10-34 não tem esta variável (só as dedicadas DXVK_NVAPI_DRS_<nome>)."),
+     emit=_flag_text("DXVK_NVAPI_DRS_SETTINGS={}", quote=True))
 
 # ---------------------------------------------------------------- NVIDIA driver / cache / VSync
 flag("gl_shader_cache", "__GL_SHADER_DISK_CACHE=1", "nvidia_driver", "__GL_SHADER_DISK_CACHE=1",
@@ -521,7 +540,8 @@ _add(key="gamemode", label="GameMode", section="system", kind="flag", default=Tr
 
 _add(key="gamescope", label="Usar gamescope", section="gamescope", kind="flag", risk="experimental",
      tooltip=("Roda o jogo dentro do gamescope (compositor de jogos da Valve). Sem isso marcado, nenhuma opção "
-              "desta seção entra no comando. Só habilita se o binário existir (veja a aba Ferramentas)."),
+              "desta seção entra no comando. Só habilita se o binário existir (veja a aba Ferramentas). "
+              "Na NVIDIA o gamescope exige nvidia-drm.modeset=1 (veja o checklist de kernel na aba Máquina)."),
      emit=_flag("gamescope"), emit_to="wrapper", requires="bin:gamescope")
 
 

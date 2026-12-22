@@ -44,6 +44,48 @@ class Equivalence(unittest.TestCase):
         self.assertIn("GPU ativa: AMD", res.ignored_message("amd"))
 
 
+class NvidiaV21(unittest.TestCase):
+    KEYS = ("proton_dlss_indicator", "proton_dlss_upgrade", "nvapi_drs_enabled")
+
+    def test_new_options_off_by_default_and_nvidia_only(self):
+        from gpm.options.registry import OPTIONS
+        by_key = {o.key: o for o in OPTIONS}
+        for k in self.KEYS:
+            o = by_key[k]
+            self.assertFalse(o.default if o.kind == "flag" else o.default[0], k)
+            self.assertEqual(o.vendors, frozenset({"nvidia"}), k)
+            self.assertIn("Fonte", o.tooltip, k)
+        for vendor in ("nvidia", "amd"):
+            cmd = build_command(new_profile_defaults(vendor), vendor).command
+            for bad in ("DLSS", "DXVK_NVAPI_DRS"):
+                self.assertNotIn(bad, cmd)
+
+    def test_new_options_emit_when_enabled(self):
+        data = new_profile_defaults("nvidia")
+        data.update(proton_dlss_indicator=True, proton_dlss_upgrade=True,
+                    nvapi_drs_enabled=True, nvapi_drs_settings="NGX_DLSS_FG_OVERRIDE=on,NGX_DLSS_SR_OVERRIDE=on")
+        cmd = build_command(data, "nvidia").command
+        for token in ("PROTON_DLSS_INDICATOR=1", "PROTON_DLSS_UPGRADE=1",
+                      "DXVK_NVAPI_DRS_SETTINGS=NGX_DLSS_FG_OVERRIDE=on,NGX_DLSS_SR_OVERRIDE=on"):
+            self.assertIn(token, cmd)
+        self.assertTrue(cmd.endswith("%command%"))
+
+    def test_drs_needs_text_and_is_quoted(self):
+        data = new_profile_defaults("nvidia")
+        data.update(nvapi_drs_enabled=True, nvapi_drs_settings="  ")
+        self.assertNotIn("DXVK_NVAPI_DRS", build_command(data, "nvidia").command)
+        data["nvapi_drs_settings"] = "A=on; rm -rf /"
+        self.assertIn("DXVK_NVAPI_DRS_SETTINGS='A=on; rm -rf /'", build_command(data, "nvidia").command)
+
+    def test_ignored_under_amd(self):
+        data = new_profile_defaults("nvidia")
+        data.update(proton_dlss_indicator=True, nvapi_drs_enabled=True, nvapi_drs_settings="X=1")
+        res = build_command(data, "amd")
+        self.assertNotIn("PROTON_DLSS_INDICATOR", res.command)
+        self.assertNotIn("DXVK_NVAPI_DRS", res.command)
+        self.assertGreaterEqual(len(res.ignored), 1)
+
+
 class Migration(unittest.TestCase):
     def test_immediate_and_monitors(self):
         out = migrate_v1_to_v2({"mesa_vk_immediate": True, "primary_monitor": "DP-0", "x_future": 1})
