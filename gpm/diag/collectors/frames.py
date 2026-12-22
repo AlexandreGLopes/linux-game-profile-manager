@@ -35,6 +35,11 @@ class FrametimeCollector(Collector):
                                                    th.stutter_ignore_s, th.stutter_merge_ms, th.pacing_ratio)
         self.session.detector = self.detector
         self.folder = self.session.context.get("mangohud_dir") or paths.mangologs_dir()
+        try:  # o MangoHud não cria output_folder sozinho e falha em silêncio
+            Path(self.folder).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        self._game_since = None
         self.path = None
         self.offset = 0
         self.carry = ""
@@ -85,6 +90,7 @@ class FrametimeCollector(Collector):
     # ---- loop
     def tick(self):
         rows = self._read_new()
+        self._check_nolog()
         now = time.time()
         if rows:
             raws = [r[0] for r in rows if r[0] is not None]
@@ -105,6 +111,19 @@ class FrametimeCollector(Collector):
         self._emit_ready(now)
         self._emit_pacing()
         self._maybe_stats(now)
+
+    def _check_nolog(self):
+        """Avisa uma vez se o jogo já roda há um tempo e o MangoHud não gravou nenhum CSV."""
+        if not self.session.game_pid:
+            self._game_since = None
+            return
+        mono = time.monotonic()
+        if self._game_since is None:
+            self._game_since = mono
+        if self.path is None and mono - self._game_since > self.th.nolog_warn_s:
+            self.warn("nolog", f"MangoHud não gravou frametimes em {self.folder}: confira se o comando colado na Steam "
+                               "tem output_folder com essa pasta e autostart_log (ou aperte Shift_L+F2 no jogo para iniciar o log)",
+                      {"kind": "nolog", "folder": str(self.folder)}, cooldown=1e9)
 
     def _emit_ready(self, now, force=False):
         keep = []

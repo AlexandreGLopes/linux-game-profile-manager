@@ -26,6 +26,7 @@ class Thresholds:
     majfault_s: float = 500.0
     swap_pages_s: float = 256.0
     external_cpu_pct: float = 30.0
+    nolog_warn_s: float = 30.0  # jogo rodando sem CSV do MangoHud
     # stutter (fase 7)
     stutter_factor: float = 2.0
     stutter_extra_ms: float = 8.0

@@ -9,6 +9,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from gpm.diag.collectors import journal, processes, snapshot, system  # noqa: E402
+from gpm.diag.collectors import frames  # noqa: E402
+from gpm.diag.config import Thresholds  # noqa: E402
 from gpm.diag.collectors.base import Collector  # noqa: E402
 from gpm.diag.session import Session  # noqa: E402
 
@@ -143,6 +145,45 @@ class GameDetectionTest(unittest.TestCase):
         s.game_pid = None
         c.tick()
         self.assertNotIn("game", s.latest)
+
+
+class NoLogWarningTest(unittest.TestCase):
+    def _collector(self, tmp, **th):
+        s = Session(context={"mangohud_dir": str(Path(tmp) / "a" / "mangologs")}, thresholds=Thresholds(**th),
+                    base_dir=tmp, collectors=[])
+        c = frames.FrametimeCollector(s)
+        c.setup()
+        return s, c
+
+    def _nolog(self, s):
+        return [e for e in s.events if "MangoHud não gravou" in str(e)]
+
+    def test_setup_creates_missing_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._collector(tmp)
+            self.assertTrue((Path(tmp) / "a" / "mangologs").is_dir())
+
+    def test_warns_once_when_game_runs_without_csv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s, c = self._collector(tmp, nolog_warn_s=0.0)
+            s.game_pid = 123
+            for _ in range(4):
+                c.tick()
+                time.sleep(0.01)
+            self.assertEqual(len(self._nolog(s)), 1)
+
+    def test_no_warning_before_threshold_or_without_game(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s, c = self._collector(tmp, nolog_warn_s=0.0)
+            for _ in range(3):
+                c.tick()
+                time.sleep(0.01)
+            self.assertEqual(self._nolog(s), [])
+            s2, c2 = self._collector(tmp)  # limiar padrão de 30 s
+            s2.game_pid = 123
+            c2.tick()
+            c2.tick()
+            self.assertEqual(self._nolog(s2), [])
 
 
 class RecommendationTest(unittest.TestCase):

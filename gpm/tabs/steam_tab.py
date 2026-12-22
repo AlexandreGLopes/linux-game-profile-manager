@@ -1,4 +1,5 @@
 """Aba Steam: gerada a partir do registro declarativo de opções."""
+import os
 import threading
 
 import gi
@@ -310,8 +311,20 @@ class SteamTab:
         self.set_status("Diagnóstico preparado. Cole o novo comando na Steam antes de abrir o jogo.")
 
     # ------------------------------------------------------------ comando
+    @staticmethod
+    def _ensure_log_folder(data):
+        """O MangoHud não cria o output_folder e falha em silêncio; cria a pasta ao gerar o comando."""
+        folder = str(data.get("log_output_folder") or "").strip()
+        if data.get("log_output_folder_enabled") and folder:
+            try:
+                os.makedirs(os.path.expanduser(folder), exist_ok=True)
+            except OSError:
+                pass
+
     def generate(self, _w=None):
-        result = build_command(self.collect(), self.vendor)
+        data = self.collect()
+        self._ensure_log_folder(data)
+        result = build_command(data, self.vendor)
         self.output.set_text(result.command)
         msg = result.ignored_message(self.vendor)
         if msg:
