@@ -8,6 +8,7 @@ Uso:
   gpm-helper nvidia-lock-clocks <idx> <min_mhz> <max_mhz>           # nvidia-smi -i idx -lgc min,max
   gpm-helper nvidia-reset-clocks <idx>                              # nvidia-smi -i idx -rgc
   gpm-helper nvidia-power-limit <idx> <watts>                       # nvidia-smi -i idx -pl watts
+  gpm-helper nvidia-restore <idx> [<watts>]                         # -rgc e, se houver watts, -pl (uma execução)
 
 Allowlist rígida: qualquer outra coisa sai com código 2. Sem shell, sem interpolação.
 Códigos: 0 ok, 2 argumento inválido, 3 card inválido/não-AMD ou driver NVIDIA não carregado,
@@ -118,7 +119,8 @@ def _int_arg(text, lo, hi, name):
 
 
 def validate_nvidia(cmd, args):
-    """Retorna os argumentos do nvidia-smi (sem o executável) ou levanta ValueError."""
+    """Retorna a lista de chamadas ao nvidia-smi (cada uma é a lista de argumentos, sem o executável)
+    ou levanta ValueError."""
     if cmd == "nvidia-lock-clocks":
         if len(args) != 3:
             raise ValueError("uso: nvidia-lock-clocks <idx> <min_mhz> <max_mhz>")
@@ -126,21 +128,29 @@ def validate_nvidia(cmd, args):
         lo, hi = _int_arg(args[1], 100, 4000, "mínimo (MHz)"), _int_arg(args[2], 100, 4000, "máximo (MHz)")
         if lo > hi:
             raise ValueError("mínimo maior que o máximo")
-        return ["-i", str(idx), "-lgc", f"{lo},{hi}"]
+        return [["-i", str(idx), "-lgc", f"{lo},{hi}"]]
     if cmd == "nvidia-reset-clocks":
         if len(args) != 1:
             raise ValueError("uso: nvidia-reset-clocks <idx>")
-        return ["-i", str(_int_arg(args[0], 0, 15, "índice")), "-rgc"]
+        return [["-i", str(_int_arg(args[0], 0, 15, "índice")), "-rgc"]]
     if cmd == "nvidia-power-limit":
         if len(args) != 2:
             raise ValueError("uso: nvidia-power-limit <idx> <watts>")
-        return ["-i", str(_int_arg(args[0], 0, 15, "índice")), "-pl", str(_int_arg(args[1], 10, 1000, "watts"))]
+        return [["-i", str(_int_arg(args[0], 0, 15, "índice")), "-pl", str(_int_arg(args[1], 10, 1000, "watts"))]]
+    if cmd == "nvidia-restore":
+        if len(args) not in (1, 2):
+            raise ValueError("uso: nvidia-restore <idx> [<watts>]")
+        idx = str(_int_arg(args[0], 0, 15, "índice"))
+        calls = [["-i", idx, "-rgc"]]
+        if len(args) == 2:
+            calls.append(["-i", idx, "-pl", str(_int_arg(args[1], 10, 1000, "watts"))])
+        return calls
     raise ValueError("comando inválido")
 
 
 def cmd_nvidia(cmd, args, smi_paths=NVIDIA_SMI_PATHS, proc=PROC_NVIDIA, run=subprocess.run):
     try:
-        smi_args = validate_nvidia(cmd, args)
+        calls = validate_nvidia(cmd, args)
     except ValueError as exc:
         return fail(2, str(exc))
     if not os.path.exists(proc):
@@ -148,13 +158,14 @@ def cmd_nvidia(cmd, args, smi_paths=NVIDIA_SMI_PATHS, proc=PROC_NVIDIA, run=subp
     smi = next((p for p in smi_paths if os.access(p, os.X_OK)), None)
     if not smi:
         return fail(4, "nvidia-smi não encontrado")
-    try:
-        res = run([smi, *smi_args], capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError) as exc:
-        return fail(4, f"falha ao executar o nvidia-smi: {exc}")
-    if res.returncode != 0:
-        # o nvidia-smi costuma escrever o erro no stdout; repassa como veio
-        return fail(4, (res.stderr.strip() or res.stdout.strip() or f"nvidia-smi retornou {res.returncode}"))
+    for smi_args in calls:   # para na primeira falha (ex.: se o -rgc falhar, não tenta o -pl)
+        try:
+            res = run([smi, *smi_args], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return fail(4, f"falha ao executar o nvidia-smi: {exc}")
+        if res.returncode != 0:
+            # o nvidia-smi costuma escrever o erro no stdout; repassa como veio
+            return fail(4, (res.stderr.strip() or res.stdout.strip() or f"nvidia-smi retornou {res.returncode}"))
     return 0
 
 
@@ -168,7 +179,7 @@ def main(argv):
         return cmd_modprobe_ntsync()
     if cmd == "ntsync-boot" and len(rest) == 1:
         return cmd_ntsync_boot(rest[0])
-    if cmd in ("nvidia-lock-clocks", "nvidia-reset-clocks", "nvidia-power-limit"):
+    if cmd in ("nvidia-lock-clocks", "nvidia-reset-clocks", "nvidia-power-limit", "nvidia-restore"):
         return cmd_nvidia(cmd, rest)
     return fail(2, "comando inválido")
 

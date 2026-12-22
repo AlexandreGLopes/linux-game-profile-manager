@@ -75,6 +75,7 @@ gpm-helper ntsync-boot on|off                                 # /etc/modules-loa
 gpm-helper nvidia-lock-clocks <idx> <min_mhz> <max_mhz>       # nvidia-smi -i idx -lgc min,max (100-4000 MHz)
 gpm-helper nvidia-reset-clocks <idx>                          # nvidia-smi -i idx -rgc
 gpm-helper nvidia-power-limit <idx> <watts>                   # nvidia-smi -i idx -pl watts (10-1000 W)
+gpm-helper nvidia-restore <idx> [<watts>]                     # -rgc e, se houver watts, -pl (um só pedido de senha)
 ```
 
 O `set` recusa cards que não sejam AMD (vendor `0x1002`). Os comandos `nvidia-*` exigem o driver proprietário carregado e

@@ -241,7 +241,7 @@ class MachineTab(unittest.TestCase):
         # restaurar
         panel.restore_btn.clicked()
         self.pump_clean(env, 1.0, until=lambda: len(self.helper_calls) == 2)
-        self.assertEqual(self.helper_calls[1], ["nvidia-reset-clocks", "0"])
+        self.assertEqual(self.helper_calls[1], ["nvidia-restore", "0"])   # sem limite salvo: só libera os clocks
         self.pump_clean(env, 0.5)
         self.assertNotIn("nvidia_previous", st.load())
         # limite de potência: guarda o anterior e restaura junto com os clocks
@@ -253,8 +253,28 @@ class MachineTab(unittest.TestCase):
         self.assertEqual(st.load()["nvidia_previous"]["power_limit"], 60.0)
         self.assertEqual(panel.power_spin.get_value(), 60)   # depois da ação volta ao valor real da placa
         panel.restore_btn.clicked()
-        self.pump_clean(env, 1.5, until=lambda: len(self.helper_calls) == 5)
-        self.assertEqual(self.helper_calls[3:], [["nvidia-reset-clocks", "0"], ["nvidia-power-limit", "0", "60"]])
+        self.pump_clean(env, 1.5, until=lambda: len(self.helper_calls) == 4)
+        self.assertEqual(self.helper_calls[3:], [["nvidia-restore", "0", "60"]])   # um único pedido de senha
+        self.assert_no_traceback(env)
+
+    def test_restore_uses_requested_limit_not_enforced(self):
+        env = self.nvidia_env("x11")
+        app = env.build()
+        app.update_machine_vendor("nvidia")
+        panel = app.nvidia_panel
+        low = dict(fixture_stats(), power_cap=35.0, power_requested=None)   # enforced caiu por calor/bateria
+        with mock.patch.object(nvidia, "read_stats", side_effect=lambda *a, **k: dict(low)):
+            self.pump_clean(env, until=lambda: panel.stats is not None)
+            self.assertEqual(panel.power_spin.get_value(), 35)               # a UI mostra o valor em vigor
+            panel.power_spin.set_value(50)
+            panel.power_btn.clicked()
+            self.pump_clean(env, 1.0, until=lambda: self.helper_calls)
+            self.pump_clean(env, 0.5)
+            import gpm.state as st
+            self.assertEqual(st.load()["nvidia_previous"]["power_limit"], 60.0)   # o padrão, não os 35 W
+            panel.restore_btn.clicked()
+            self.pump_clean(env, 1.0, until=lambda: len(self.helper_calls) == 2)
+        self.assertEqual(self.helper_calls[1], ["nvidia-restore", "0", "60"])
         self.assert_no_traceback(env)
 
     def test_panel_does_not_query_when_hidden_or_suspended(self):

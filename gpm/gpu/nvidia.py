@@ -235,6 +235,18 @@ def reason_texts(names):
     return [REASON_TEXT.get(n, n) for n in names]
 
 
+def requested_power_limit(stats):
+    """Limite de potência PEDIDO (o que vale restaurar): power.limit, ou o padrão da placa se vier N/A.
+
+    Nunca o enforced.power.limit: ele cai sozinho com calor/bateria e restaurar para ele deixaria um limite
+    reduzido permanente.
+    """
+    req = stats.get("power_requested")
+    if req is not None:
+        return req
+    return (stats.get("power_limits") or {}).get("default")
+
+
 def stats_from_values(v):
     """dict de parse_query -> forma de read_stats (mesmas chaves do AmdPanel quando faz sentido)."""
     mib = 1024 * 1024
@@ -340,6 +352,14 @@ def lock_clocks(min_mhz, max_mhz, index=0):
 
 def reset_clocks(index=0):
     return run_helper(["nvidia-reset-clocks", str(int(index))])
+
+
+def restore(index=0, watts=None):
+    """-rgc e, se houver watts, -pl: uma execução do helper (um único pedido de senha)."""
+    args = ["nvidia-restore", str(int(index))]
+    if watts is not None:
+        args.append(str(int(watts)))
+    return run_helper(args)
 
 
 def set_power_limit(watts, index=0):

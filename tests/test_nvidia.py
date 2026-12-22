@@ -206,6 +206,16 @@ class Presentation(unittest.TestCase):
         self.assertIn("não verificado", nvidia.format_static({"modeset": (None, "desconhecido")}))
         self.assertEqual(nvidia.format_static({}), "")
 
+    def test_requested_power_limit_never_uses_enforced(self):
+        # pedido None e enforced < padrão (notebook com calor/bateria): restaura o padrão, não o enforced
+        s = nvidia.stats_from_values({"power.limit": None, "enforced.power.limit": 35.0, "power.default_limit": 60.0,
+                                      "power.min_limit": 5.0, "power.max_limit": 75.0})
+        self.assertEqual(s["power_cap"], 35.0)
+        self.assertEqual(nvidia.requested_power_limit(s), 60.0)
+        s = nvidia.stats_from_values({"power.limit": 50.0, "enforced.power.limit": 35.0, "power.default_limit": 60.0})
+        self.assertEqual(nvidia.requested_power_limit(s), 50.0)
+        self.assertIsNone(nvidia.requested_power_limit(nvidia.stats_from_values({})))
+
     def test_runtime_control(self):
         with tempfile.TemporaryDirectory() as t:
             p = Path(t) / "0000:01:00.0" / "power"

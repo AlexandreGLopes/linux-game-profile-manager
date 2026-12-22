@@ -297,24 +297,23 @@ class NvidiaPanel:
 
     def on_power_limit(self, *_):
         watts = int(self.power_spin.get_value())
-        cap = (self.stats or {}).get("power_cap")
+        # guarda o limite PEDIDO (ou o padrão da placa), nunca o em vigor, que cai sozinho com calor/bateria
+        prev = nvidia.requested_power_limit(self.stats or {})
         self._run_steps([(f"nvidia-power-limit 0 {watts}", lambda: nvidia.set_power_limit(watts))],
                         f"Limite de potência NVIDIA definido: {watts} W",
-                        after=(lambda: self._remember(power_limit=float(cap))) if cap is not None else None)
+                        after=(lambda: self._remember(power_limit=float(prev))) if prev is not None else None)
 
     def on_restore(self, *_):
         prev = state.load().get("nvidia_previous") or {}
-        steps = [("nvidia-reset-clocks 0", nvidia.reset_clocks)]
-        if prev.get("power_limit") is not None:
-            w = int(round(prev["power_limit"]))
-            steps.append((f"nvidia-power-limit 0 {w}", lambda: nvidia.set_power_limit(w)))
+        watts = int(round(prev["power_limit"])) if prev.get("power_limit") is not None else None
 
         def clear():
             st = state.load()
             st.pop("nvidia_previous", None)
             state.save(st)
-        self._run_steps(steps, "NVIDIA restaurada (clocks liberados"
-                        + (f", limite {int(round(prev['power_limit']))} W)" if prev.get("power_limit") is not None else ")"),
+        label = "nvidia-restore 0" + (f" {watts}" if watts is not None else "")
+        self._run_steps([(label, lambda: nvidia.restore(0, watts))],
+                        "NVIDIA restaurada (clocks liberados" + (f", limite {watts} W)" if watts is not None else ")"),
                         after=clear)
 
     # ------------------------------------------------------------ X11 / nvidia-settings (v1.8)

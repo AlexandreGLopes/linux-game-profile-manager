@@ -29,9 +29,10 @@ fase e fechado ao fim da fase 6. Fases concluídas até aqui: 0 a 4 (uma por com
 - **Fase 4, sincronização dos combos:** nas leituras periódicas os combos só são sincronizados na primeira leitura,
   depois de cada ação e quando o valor da placa muda por fora. Sincronizar a cada segundo desfaria a escolha que o
   usuário ainda não aplicou.
-- **Fase 4, restaurar:** `Restaurar NVIDIA` roda `nvidia-reset-clocks` e, só se o app mudou o limite de potência,
-  `nvidia-power-limit` com o valor anterior. São dois comandos do helper, então com esse segundo passo há dois pedidos de
-  senha. O limite anterior só é gravado (`nvidia_previous.power_limit`) depois que a mudança dá certo.
+- **Fase 4, restaurar (revisado):** `Restaurar NVIDIA` usa um único comando do helper, `nvidia-restore <idx> [<watts>]`
+  (`-rgc` e, se houver watts, `-pl`; se o `-rgc` falhar não tenta o `-pl`), então há um só pedido de senha. O limite
+  anterior guardado (`nvidia_previous.power_limit`) é o PEDIDO (`power.limit`) ou, se vier `N/A`, o padrão da placa; nunca
+  o `enforced.power.limit`, que cai sozinho com calor ou bateria. Só é gravado depois que a mudança dá certo.
 - **Fase 4, `nvidia-settings`:** uma barreira única (`_require_x11`) vale para todos os métodos; sessão desconhecida
   conta como X11, só `wayland` bloqueia. Em Wayland a subseção fica desabilitada com o texto do plano.
 

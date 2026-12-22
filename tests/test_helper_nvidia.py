@@ -47,6 +47,46 @@ class NvidiaHelper(unittest.TestCase):
         rc, rec = self.run_cmd("nvidia-power-limit", ["0", "55"])
         self.assertEqual((rc, rec.calls), (0, [[str(self.smi), "-i", "0", "-pl", "55"]]))
 
+    def test_restore_runs_both_in_one_execution(self):
+        rc, rec = self.run_cmd("nvidia-restore", ["0", "55"])
+        self.assertEqual((rc, rec.calls), (0, [[str(self.smi), "-i", "0", "-rgc"],
+                                               [str(self.smi), "-i", "0", "-pl", "55"]]))
+
+    def test_restore_without_watts_only_resets(self):
+        rc, rec = self.run_cmd("nvidia-restore", ["2"])
+        self.assertEqual((rc, rec.calls), (0, [[str(self.smi), "-i", "2", "-rgc"]]))
+
+    def test_restore_rgc_failure_skips_pl(self):
+        import contextlib
+        import io
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, "Unable to reset clocks: Not Supported\n", "")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc, _ = self.run_cmd("nvidia-restore", ["0", "55"], run=run)
+        self.assertEqual(rc, 4)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("Not Supported", err.getvalue())
+
+    def test_restore_pl_failure_exit_4(self):
+        import contextlib
+        import io
+        results = [subprocess.CompletedProcess([], 0, "", ""),
+                   subprocess.CompletedProcess([], 1, "Changing power management limit is not supported\n", "")]
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return results[len(calls) - 1]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc, _ = self.run_cmd("nvidia-restore", ["0", "55"], run=run)
+        self.assertEqual((rc, len(calls)), (4, 2))
+        self.assertIn("not supported", err.getvalue())
+
     def test_invalid_arguments_exit_2_and_never_run(self):
         bad = [
             ("nvidia-lock-clocks", ["0", "99", "3105"]),        # mín < 100
@@ -67,6 +107,13 @@ class NvidiaHelper(unittest.TestCase):
             ("nvidia-power-limit", ["0", "55.5"]),
             ("nvidia-power-limit", ["0"]),
             ("nvidia-power-limit", ["99", "55"]),
+            ("nvidia-restore", []),
+            ("nvidia-restore", ["0", "55", "1"]),
+            ("nvidia-restore", ["16"]),
+            ("nvidia-restore", ["0", "9"]),
+            ("nvidia-restore", ["0", "1001"]),
+            ("nvidia-restore", ["0", "55.5"]),
+            ("nvidia-restore", ["0", "55; id"]),
             ("nvidia-bogus", ["0"]),
         ]
         for cmd, args in bad:
@@ -111,6 +158,7 @@ class NvidiaHelper(unittest.TestCase):
         self.assertEqual(self.h.main(["x", "nvidia-lock-clocks", "0", "9", "3105"]), 2)
         self.assertEqual(self.h.main(["x", "nvidia-reset-clocks"]), 2)
         self.assertEqual(self.h.main(["x", "nvidia-power-limit", "0", "55", "extra"]), 2)
+        self.assertEqual(self.h.main(["x", "nvidia-restore"]), 2)
 
     def test_old_commands_unchanged(self):
         self.assertEqual(self.h.main(["x", "rm", "-rf"]), 2)
@@ -126,10 +174,13 @@ class NvidiaHelper(unittest.TestCase):
             nvidia.lock_clocks(2100, 3105)
             nvidia.reset_clocks()
             nvidia.set_power_limit(55)
+            nvidia.restore()
+            nvidia.restore(0, 60.0)
         finally:
             nvidia.run_helper = orig
         self.assertEqual(calls, [["nvidia-lock-clocks", "0", "2100", "3105"], ["nvidia-reset-clocks", "0"],
-                                 ["nvidia-power-limit", "0", "55"]])
+                                 ["nvidia-power-limit", "0", "55"],
+                                 ["nvidia-restore", "0"], ["nvidia-restore", "0", "60"]])
         self.assertTrue(helper.HELPER.endswith("/gpm-helper"))
         for a in calls:  # todo comando que o app envia é aceito pela validação do helper
             self.assertIsInstance(self.h.validate_nvidia(a[0], a[1:]), list)
