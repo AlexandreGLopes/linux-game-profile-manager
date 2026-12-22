@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -I
 """Helper root mínimo do Game Profile Manager (executado via pkexec).
 
 Uso:
