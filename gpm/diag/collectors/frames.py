@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from ... import paths
-from .. import correlate, frametimes
+from .. import correlate, frametimes, launch
 from .base import Collector
 
 
@@ -182,13 +182,19 @@ class FrametimeCollector(Collector):
         s = sorted(win)
         if frametimes.percentile(s, 10) < 15.4 or frametimes.percentile(s, 90) > 18.2:
             return
-        prof = self.session.context.get("get_profile", lambda: {})() or {}
-        try:
-            lim = float(prof.get("fps_limit"))
-        except (TypeError, ValueError):
-            lim = None
-        if prof.get("fps_limit_enabled") and lim is not None and 58 <= lim <= 61:
-            return  # limitador de 60 ligado de propósito
+        info = getattr(self.session, "launch_info", None)
+        if info is not None:  # configuração efetiva do jogo; o perfil aberto pode não ser o dele
+            lim = launch.mangohud_fps_limit(info.get("env"))
+            if lim is not None and 58 <= lim <= 61:
+                return  # limitador de 60 ligado de propósito
+        else:
+            prof = self.session.context.get("get_profile", lambda: {})() or {}
+            try:
+                lim = float(prof.get("fps_limit"))
+            except (TypeError, ValueError):
+                lim = None
+            if prof.get("fps_limit_enabled") and lim is not None and 58 <= lim <= 61:
+                return  # limitador de 60 ligado de propósito
         for m in self.session.context.get("get_monitors", lambda: [])() or []:
             if m.enabled and m.primary and m.current_mode:
                 from ...display import layout as L

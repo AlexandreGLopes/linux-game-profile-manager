@@ -226,6 +226,94 @@ class RecommendationTest(unittest.TestCase):
         self.assertIn("processamento de shaders", recs[0]["action"])
 
 
+class LaunchRulesAndSummaryTest(unittest.TestCase):
+    def test_ntsync_rule_uses_launch_when_present(self):
+        from gpm.diag import rules
+        snap = {"ntsync": False}
+        prof = {"proton_ntsync": True}
+        sem = {"env": {"DXVK_HUD": "fps"}}  # PROTON_USE_NTSYNC ausente no processo
+        self.assertEqual([r for r in rules.build_recommendations([], snap, prof, sem) if "NTSYNC" in r["title"]], [])
+        com = {"env": {"PROTON_USE_NTSYNC": "1"}}
+        self.assertEqual(len([r for r in rules.build_recommendations([], snap, {}, com) if "NTSYNC" in r["title"]]), 1)
+        # sem launch, o perfil continua valendo
+        self.assertEqual(len([r for r in rules.build_recommendations([], snap, prof) if "NTSYNC" in r["title"]]), 1)
+
+    def _info(self, **kw):
+        info = {"appid": "1501750", "found": True, "options": "FAKE=1 gamemoderun %command%", "options_mtime": 1.0,
+                "has_command": True, "parse_error": False,
+                "rows": [{"name": "A", "cmd": "1", "proc": "1", "status": "aplicada"},
+                         {"name": "B", "cmd": "x", "proc": None, "status": "nao_chegou"},
+                         {"name": "C|D", "cmd": "1", "proc": "2", "status": "diferente"},
+                         {"name": "WINEDLLOVERRIDES", "cmd": "a", "proc": "b;a", "status": "aplicada",
+                          "note": "o Proton/runtime acrescentou valores"}],
+                "wrappers": [{"name": "gamemoderun", "status": "confirmado", "evidence": "libgamemodeauto no LD_PRELOAD"},
+                             {"name": "obs-gamecapture", "status": "nao_verificavel", "evidence": ""}],
+                "external": {"DXVK_HUD": "fps"}, "env": {}}
+        info.update(kw)
+        return info
+
+    def test_summary_table(self):
+        s = Session(collectors=[])
+        s.launch_info = self._info(options_end="OUTRO=2 %command%")
+        from gpm.diag import report
+        text = report.build_summary(s)
+        for needle in ("## Configuração efetiva do jogo", "- AppID: 1501750", "✓ aplicada", "✗ não chegou", "≠ diferente",
+                       "(o Proton/runtime acrescentou valores)", "C\\|D", "✓ confirmado", "– não verificável",
+                       "DXVK_HUD=fps", "mudou durante a gravação", "pode demorar a gravar"):
+            self.assertIn(needle, text)
+
+    def test_summary_without_command_token_and_not_found(self):
+        from gpm.diag import report
+        s = Session(collectors=[])
+        s.launch_info = self._info(has_command=False, rows=[], wrappers=[], options="-windowed")
+        text = report.build_summary(s)
+        self.assertIn("O comando não tem %command%", text)
+        self.assertNotIn("| Item |", text)
+        s.launch_info = self._info(found=False, rows=[], wrappers=[], options=None, env={"DXVK_HUD": "fps"})
+        text = report.build_summary(s)
+        self.assertIn("Comando da Steam não encontrado para o AppID 1501750", text)
+        self.assertIn("Variáveis relevantes no processo: DXVK_HUD=fps", text)
+
+    def test_stop_writes_launch_json_without_full_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Session(base_dir=tmp, collectors=[])
+            s.start()
+            s.launch_info = self._info()  # sem AppID de verdade no localconfig: não há options_end
+            s.launch_info["appid"] = None
+            s.stop()
+            data = json.loads((s.dir / "launch.json").read_text())
+            self.assertEqual(data["appid"], None)
+            self.assertIn("launch", s.snapshot_end)
+
+    def test_detector_captures_and_emits_once_per_appid(self):
+        from unittest import mock
+        s = Session(collectors=[])
+        info = self._info()
+        det = processes.GameDetector(s)
+        with mock.patch.object(processes.launch, "capture", return_value=info), \
+                mock.patch.object(processes, "find_game_pids", return_value=(5, {5})), \
+                mock.patch.object(processes, "game_display_name", return_value="LOTF2.exe"):
+            det.tick()
+            s.game_pid = None
+            det.tick()  # novo pid do mesmo AppID: não repete os eventos
+        self.assertIs(s.launch_info, info)
+        msgs = [e["msg"] for e in s.events]
+        self.assertEqual(sum("configuração efetiva" in m for m in msgs), 1)
+        self.assertIn("configuração efetiva: 2 aplicadas, 1 não chegaram, 1 diferentes · wrappers confirmados: gamemoderun", msgs)
+        self.assertEqual(sum("está no comando da Steam" in m for m in msgs), 2)
+
+    def test_detector_survives_capture_failure(self):
+        from unittest import mock
+        s = Session(collectors=[])
+        det = processes.GameDetector(s)
+        with mock.patch.object(processes.launch, "capture", side_effect=RuntimeError("x")), \
+                mock.patch.object(processes, "find_game_pids", return_value=(5, {5})), \
+                mock.patch.object(processes, "game_display_name", return_value="g.exe"):
+            det.tick()
+        self.assertIsNone(s.launch_info)
+        self.assertEqual(s.game_pid, 5)
+
+
 class CpuFreqTest(unittest.TestCase):
     def _run(self, steps):
         """steps: lista de {core: (jiffies_busy_delta, mhz)}; cada passo é um tick. Retorna (session, eventos freqdrop)."""

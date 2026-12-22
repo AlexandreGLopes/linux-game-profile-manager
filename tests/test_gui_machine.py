@@ -353,5 +353,34 @@ class MachineTab(unittest.TestCase):
         self.assert_no_traceback(env)
 
 
+@unittest.skipUnless(HAS_DISPLAY, "sem display")
+class DiagnosticsSummary(unittest.TestCase):
+    """Botão 'Ver resumo' e diálogo da aba Diagnóstico, com sessão falsa e summary.md temporário."""
+
+    def test_summary_button_and_dialog(self):
+        import queue
+        from types import SimpleNamespace
+        from gpm.tabs.diagnostics_tab import DiagnosticsTab
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "summary.md").write_text("# Resumo de teste\n\n- Jogo: fake\n", encoding="utf-8")
+            status = []
+            tab = DiagnosticsTab(status.append, lambda: {})
+            self.assertFalse(tab.btn_summary.get_sensitive())
+            tab.session = SimpleNamespace(running=False, dir=Path(tmp), ui_queue=queue.Queue(), events=[],
+                                          ended=None, started=time.time(), latest={}, frame_stats={})
+            tab._update_buttons()
+            self.assertFalse(tab.btn_summary.get_sensitive())  # ainda não passou por _stopped
+            tab._stopped()
+            self.assertTrue(tab.btn_summary.get_sensitive())
+            dlg = tab._summary_dialog
+            self.assertIsNotNone(dlg)
+            buf = tab._summary_view.get_buffer()
+            self.assertIn("Resumo de teste", buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False))
+            tab.show_summary()
+            self.assertIs(tab._summary_dialog, dlg)  # reaproveita o diálogo aberto
+            dlg.destroy()
+            self.assertIsNone(tab._summary_dialog)
+
+
 if __name__ == "__main__":
     unittest.main()

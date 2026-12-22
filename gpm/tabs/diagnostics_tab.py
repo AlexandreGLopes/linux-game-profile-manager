@@ -2,10 +2,11 @@
 import time
 from collections import deque
 from datetime import datetime
+from pathlib import Path
 
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import GLib, Gtk
+from gi.repository import Gio, GLib, Gtk
 
 from .. import paths
 from ..diag import format as fmt
@@ -27,6 +28,9 @@ class DiagnosticsTab:
         self.thresholds = Thresholds()
         self.stutters = 0
         self._last_gpu_line = 0
+        self._summary_ready = False      # gravação terminou e o summary.md foi escrito
+        self._summary_dialog = None
+        self._summary_view = None
         self.widget = vbox(6)
         self.widget.set_border_width(10)
 
@@ -34,15 +38,17 @@ class DiagnosticsTab:
         self.btn_start = Gtk.Button(label="● Iniciar gravação")
         self.btn_stop = Gtk.Button(label="■ Parar")
         self.btn_export = Gtk.Button(label="⇩ Exportar...")
+        self.btn_summary = Gtk.Button(label="📄 Ver resumo")
         self.btn_mark = Gtk.Button(label="Marcar momento (F9)")
         self.btn_start.connect("clicked", self.on_start)
         self.btn_stop.connect("clicked", self.on_stop)
         self.btn_export.connect("clicked", self.on_export)
+        self.btn_summary.connect("clicked", self.on_summary)
         self.btn_mark.connect("clicked", self.on_mark)
         self.btn_mark.set_tooltip_text(
             "Grava um evento MARK. Atalho global não é viável no Wayland: dentro do jogo use o "
             "toggle_logging do MangoHud (Shift_L+F2).")
-        for b in (self.btn_start, self.btn_stop, self.btn_export, self.btn_mark):
+        for b in (self.btn_start, self.btn_stop, self.btn_export, self.btn_summary, self.btn_mark):
             bar.pack_start(b, False, False, 0)
         self.counter = Gtk.Label(label="Sessão: 00:00:00 · Stutters: 0")
         bar.pack_end(self.counter, False, False, 0)
@@ -121,8 +127,18 @@ class DiagnosticsTab:
         self.btn_stop.set_sensitive(running)
         self.btn_mark.set_sensitive(running)
         self.btn_export.set_sensitive(self.session is not None)
+        self.btn_summary.set_sensitive(self._summary_path() is not None)
+
+    def _summary_path(self):
+        """summary.md da sessão encerrada, ou None."""
+        s = self.session
+        if not (s and self._summary_ready and not s.running and s.dir):
+            return None
+        p = Path(s.dir) / "summary.md"
+        return p if p.is_file() else None
 
     def on_start(self, *_):
+        self._summary_ready = False
         self.session = Session(context=self.context(), thresholds=self.thresholds)
         self.view_events.clear()
         self.stutters = 0
@@ -145,9 +161,59 @@ class DiagnosticsTab:
 
     def _stopped(self):
         self._drain()
+        self._summary_ready = True
         self._update_buttons()
         self.set_status(f"Gravação encerrada. Arquivos em {self.session.dir}")
+        self.show_summary()
         return False
+
+    # ------------------------------------------------------------ resumo
+    def on_summary(self, *_):
+        self.show_summary()
+
+    def show_summary(self):
+        """Diálogo não modal com o texto do summary.md (texto puro). Reaproveita o diálogo aberto."""
+        path = self._summary_path()
+        if path is None:
+            return
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            self.set_status(f"Não foi possível ler o resumo: {exc}")
+            return
+        if self._summary_dialog is None:
+            parent = self.widget.get_toplevel()
+            dlg = Gtk.Dialog(title="Resumo da sessão", transient_for=parent if isinstance(parent, Gtk.Window) else None)
+            dlg.set_modal(False)
+            dlg.set_resizable(True)
+            dlg.set_default_size(820, 640)
+            view = Gtk.TextView()
+            view.set_editable(False)
+            view.set_monospace(True)
+            view.set_wrap_mode(Gtk.WrapMode.WORD)
+            sw = Gtk.ScrolledWindow()
+            sw.add(view)
+            dlg.get_content_area().pack_start(sw, True, True, 0)
+            dlg.add_button("Abrir pasta da sessão", Gtk.ResponseType.APPLY)
+            dlg.add_button("Fechar", Gtk.ResponseType.CLOSE)
+            dlg.connect("response", self._on_summary_response)
+            dlg.connect("destroy", self._on_summary_destroy)
+            self._summary_dialog, self._summary_view = dlg, view
+            dlg.show_all()
+        self._summary_view.get_buffer().set_text(text)
+        self._summary_dialog.present()
+
+    def _on_summary_response(self, dlg, response):
+        if response == Gtk.ResponseType.APPLY:
+            try:
+                Gio.AppInfo.launch_default_for_uri(Path(self.session.dir).as_uri(), None)
+            except GLib.Error as exc:
+                self.set_status(f"Não foi possível abrir a pasta: {exc.message}")
+        else:
+            dlg.destroy()
+
+    def _on_summary_destroy(self, *_):
+        self._summary_dialog = self._summary_view = None
 
     def on_mark(self, *_):
         if self.session and self.session.running:

@@ -1,0 +1,25 @@
+"UserLocalConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				// comentário de teste
+				"apps"
+				{
+					"1501750"
+					{
+						"LastPlayed"		"1700000000"
+						"LaunchOptions"		"FAKE_A=1 gamemoderun %command%"
+					}
+					"777"
+					{
+						"LastPlayed"		"1700000001"
+					}
+				}
+			}
+		}
+	}
+}

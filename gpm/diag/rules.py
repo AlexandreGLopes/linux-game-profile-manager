@@ -14,7 +14,7 @@ def top_cause(stutter_events):
     return c.most_common()
 
 
-def build_recommendations(events, snapshot=None, profile=None):
+def build_recommendations(events, snapshot=None, profile=None, launch=None):
     """-> [{'title','why','action'}]"""
     snapshot = snapshot or {}
     profile = profile or {}
@@ -81,8 +81,12 @@ def build_recommendations(events, snapshot=None, profile=None):
         recs.append({"title": "Frame pacing irregular sem picos",
                      "why": "Variação constante de frametime sem stutters isolados é sintoma de VSync/present mode/limitador.",
                      "action": "Teste present mode mailbox/fifo (VKD3D_SWAPCHAIN_PRESENT_MODE) + limitador do MangoHud a Hz-1, ou ative VRR."})
-    if not snapshot.get("ntsync", True) and profile.get("proton_ntsync"):
-        recs.append({"title": "PROTON_USE_NTSYNC=1 no perfil, mas /dev/ntsync não existe",
+    if launch is not None and launch.get("env") is not None:  # configuração efetiva: o perfil aberto pode não ser o do jogo
+        ntsync_on, onde = launch["env"].get("PROTON_USE_NTSYNC") == "1", "no processo do jogo"
+    else:
+        ntsync_on, onde = bool(profile.get("proton_ntsync")), "no perfil"
+    if not snapshot.get("ntsync", True) and ntsync_on:
+        recs.append({"title": f"PROTON_USE_NTSYNC=1 {onde}, mas /dev/ntsync não existe",
                      "why": "Sem o módulo ntsync carregado o Proton cai para outro método de sincronização.",
                      "action": "Aba Máquina → Kernel → Carregar ntsync."})
     mons = [m for m in snapshot.get("monitors", []) if m.get("enabled")]

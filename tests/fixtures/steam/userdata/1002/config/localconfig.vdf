@@ -1,0 +1,23 @@
+"UserLocalConfigStore"
+{
+	"software"
+	{
+		"valve"
+		{
+			"steam"
+			{
+				"apps"
+				{
+					"1501750"
+					{
+						"launchoptions"		"FAKE_B=2 mangohud %command%"
+					}
+					"555"
+					{
+						"LaunchOptions"		"say \"oi\" \\ %command%"
+					}
+				}
+			}
+		}
+	}
+}

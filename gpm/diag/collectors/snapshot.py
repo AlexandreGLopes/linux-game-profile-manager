@@ -95,6 +95,7 @@ def take_snapshot(ctx=None, rebar=True):
         "vrr": sysinfo.vrr_enabled(),
         "shader_caches_mb": shader_cache_sizes(),
         "profile": ctx["get_profile"]() if ctx.get("get_profile") else {},
+        "profile_note": "perfil aberto na aba Steam ao iniciar a gravação; pode não ser o do jogo",
     }
     glx = _run(["glxinfo", "-B"]) if shutil.which("glxinfo") else ""
     m = re.search(r"OpenGL version string:\s*(.+)", glx)

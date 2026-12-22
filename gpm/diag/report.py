@@ -10,6 +10,66 @@ def fmt_duration(seconds):
     return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
+def _cell(value, limit=60):
+    v = "" if value is None else str(value)
+    v = v.replace("\n", " ")
+    if len(v) > limit:
+        v = v[:limit - 1] + "…"
+    return v.replace("|", "\\|")
+
+
+STATUS_TEXT = {"nao_chegou": "✗ não chegou", "diferente": "≠ diferente"}
+WRAPPER_TEXT = {"confirmado": "✓ confirmado", "sem_evidencia": "? sem evidência", "nao_verificavel": "– não verificável"}
+
+
+def launch_section(info):
+    """Seção 'Configuração efetiva do jogo' (comando da Steam x ambiente do processo)."""
+    lines = ["## Configuração efetiva do jogo", ""]
+    appid = info.get("appid")
+    env = info.get("env") or {}
+    listar = lambda d: ", ".join(f"{k}={_cell(v, 100)}" for k, v in sorted(d.items()))  # noqa: E731
+    if not appid:
+        lines.append("- AppID não identificado (o processo do jogo não tem STEAM_COMPAT_APP_ID).")
+        if env:
+            lines.append(f"- Variáveis relevantes no processo: {listar(env)}")
+        return lines + [""]
+    if not info.get("found"):
+        lines.append(f"- Comando da Steam não encontrado para o AppID {appid} (jogo sem opções de inicialização, "
+                     "ou a Steam ainda não gravou o localconfig.vdf).")
+        if env:
+            lines.append(f"- Variáveis relevantes no processo: {listar(env)}")
+        return lines + [""]
+    lines += [f"- AppID: {appid} · comando lido da Steam (localconfig.vdf)", f"- Comando: `{info.get('options') or ''}`", ""]
+    rows, wrappers = info.get("rows") or [], info.get("wrappers") or []
+    if info.get("has_command") is False:
+        lines += ["⚠ O comando não tem %command%: a Steam passa tudo como argumento do jogo e as variáveis não valem.", ""]
+    elif rows or wrappers:
+        lines += ["| Item | No comando | No processo do jogo | Situação |", "|---|---|---|---|"]
+        for r in rows:
+            sit = STATUS_TEXT.get(r["status"], "✓ aplicada")
+            if r["status"] == "aplicada" and r.get("note"):
+                sit += f" ({r['note']})"
+            proc = "(ausente)" if r.get("proc") is None else r["proc"]
+            lines.append(f"| {_cell(r['name'])} | {_cell(r['cmd'])} | {_cell(proc)} | {sit} |")
+        for w in wrappers:
+            lines.append(f"| {_cell(w['name'])} | wrapper | {_cell(w.get('evidence') or '–')} | "
+                         f"{WRAPPER_TEXT.get(w['status'], w['status'])} |")
+        lines.append("")
+    else:
+        lines += ["- O comando não define variáveis nem wrappers conhecidos.", ""]
+    if info.get("external"):
+        lines.append(f"- Outras variáveis relevantes no processo (não vieram do comando): {listar(info['external'])}")
+    if info.get("options_end") is not None:
+        lines.append("- ⚠ O comando salvo na Steam mudou durante a gravação. A comparação usa a versão lida quando "
+                     f"o jogo abriu; a nova é: `{info['options_end']}`")
+    if any(r["status"] in ("nao_chegou", "diferente") for r in rows):
+        lines.append("- A Steam pode demorar a gravar o comando no localconfig.vdf; se você acabou de colar o comando, "
+                     "a divergência pode ser só isso.")
+    while lines and lines[-1] == "":
+        lines.pop()
+    return lines + [""]
+
+
 def build_summary(session):
     end = session.ended or time.time()
     dur = end - (session.started or end)
@@ -21,6 +81,9 @@ def build_summary(session):
              f"- Jogo detectado: {session.main_game_name() or 'nenhum'}",
              f"- Eventos: {len(events)} (stutter: {levels.get('stutter', 0)}, avisos: {levels.get('warn', 0)}, marcas: {levels.get('mark', 0)})",
              ""]
+    info = getattr(session, "launch_info", None)
+    if info:
+        lines += launch_section(info)
     det = getattr(session, "detector", None)
     if det and det.all_frametimes:
         st = frametimes.compute_stats(det.all_frametimes)
@@ -58,7 +121,8 @@ def build_summary(session):
     snap_warn = [e["msg"] for e in events if e["src"] == "snapshot" and e["level"] == "warn"]
     if snap_warn:
         lines += ["## Avisos do snapshot", ""] + [f"- {w}" for w in snap_warn] + [""]
-    recs = rules.build_recommendations(events, session.snapshot_start, session.context.get("get_profile", lambda: {})())
+    recs = rules.build_recommendations(events, session.snapshot_start, session.context.get("get_profile", lambda: {})(),
+                                       getattr(session, "launch_info", None))
     if recs:
         lines += ["## Recomendações", ""]
         for r in recs:

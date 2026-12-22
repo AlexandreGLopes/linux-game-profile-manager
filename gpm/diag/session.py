@@ -19,6 +19,7 @@ from .collectors.journal import JournalCollector
 from .collectors.processes import (ExternalProcessCollector, GameDetector, GameProcessCollector)
 from .collectors.snapshot import monitors_info, snapshot_warnings, take_snapshot
 from .collectors.system import CpuCollector, DiskCollector, MemoryCollector, PsiCollector
+from . import launch
 from .config import Thresholds
 
 RING = 4800  # ~20 min a 250 ms
@@ -50,6 +51,7 @@ class Session:
         self.running = False
         self.snapshot_start = {}
         self.snapshot_end = {}
+        self.launch_info = None              # configuração efetiva do jogo (diag.launch.capture)
         self.extra_collectors = collectors   # None = padrão
         self._threads = []
         self.detector = None                 # StutterDetector (coletor de frametimes)
@@ -140,8 +142,11 @@ class Session:
         self.ended = time.time()
         for t in self._threads:
             t.join(timeout=1.5)
+        self._finish_launch()
         try:
             self.snapshot_end = take_snapshot(self.context, rebar=False)
+            if self.launch_info:
+                self.snapshot_end["launch"] = self.launch_info
             if self.snapshot_start and "rebar" in self.snapshot_start:
                 self.snapshot_end["rebar"] = self.snapshot_start["rebar"]  # não muda com o PC ligado
             (self.dir / "snapshot_end.json").write_text(json.dumps(self.snapshot_end, indent=2, ensure_ascii=False, default=str))
@@ -150,6 +155,21 @@ class Session:
         self.emit("session", "info", "gravação encerrada")
         self.flush()
         self.write_summary()
+
+    def _finish_launch(self):
+        """Relê o comando da Steam (pode ter mudado durante a gravação) e grava launch.json."""
+        info = self.launch_info
+        if not info:
+            return
+        try:
+            if info.get("appid"):
+                now = launch.find_launch_options(info["appid"])
+                end = launch.redact_home(now["options"]) if now else None
+                if end is not None and end != info.get("options"):
+                    info["options_end"] = end
+            (self.dir / "launch.json").write_text(json.dumps(info, indent=2, ensure_ascii=False, default=str))
+        except Exception as exc:
+            self.emit("session", "warn", f"launch.json falhou: {exc}")
 
     # ------------------------------------------------------------ disco
     def _writer(self):

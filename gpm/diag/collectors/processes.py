@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 
 from ...sysinfo import read
+from .. import launch
 from .base import Collector
 
 CLK_TCK = os.sysconf("SC_CLK_TCK")
@@ -102,9 +103,52 @@ class GameDetector(Collector):
     src = "game"
     interval = 5.0
 
+    def __init__(self, session):
+        super().__init__(session)
+        self._seen_appids = set()   # AppIDs cujos eventos de configuração efetiva já foram emitidos
+        self._captured_pid = None
+
+    def _capture(self, pid):
+        """Lê comando da Steam + ambiente do processo. Falha não derruba o coletor."""
+        self._captured_pid = pid
+        try:
+            info = launch.capture(pid)
+        except Exception:
+            return
+        self.session.launch_info = info
+        appid = info.get("appid")
+        if appid in self._seen_appids:
+            return
+        self._seen_appids.add(appid)
+        if not appid:
+            return
+        if not info["found"]:
+            self.info(f"comando da Steam não encontrado para o AppID {appid}", {"appid": appid})
+            return
+        rows = info["rows"]
+        n_ok = sum(1 for r in rows if r["status"] == "aplicada")
+        bad = [r for r in rows if r["status"] != "aplicada"]
+        n_falta = sum(1 for r in bad if r["status"] == "nao_chegou")
+        n_dif = len(bad) - n_falta
+        wr = [w["name"] for w in info["wrappers"] if w["status"] == "confirmado"]
+        msg = f"configuração efetiva: {n_ok} aplicadas, {n_falta} não chegaram, {n_dif} diferentes"
+        if wr:
+            msg += " · wrappers confirmados: " + ", ".join(wr)
+        self.info(msg, {"appid": appid, "aplicadas": n_ok, "nao_chegaram": n_falta, "diferentes": n_dif})
+        for r in bad:
+            what = "não chegou ao jogo" if r["status"] == "nao_chegou" else "chegou com outro valor"
+            self.session.emit(self.src, "warn", f"{r['name']} está no comando da Steam mas {what}",
+                              {"kind": "launch", "name": r["name"], "status": r["status"]})
+        if info["has_command"] is False:
+            self.session.emit(self.src, "warn", "o comando da Steam não tem %command%: as variáveis não valem",
+                              {"kind": "launch"})
+
     def tick(self):
         if self.session.game_override is not None:
-            self.session.game_pid = self.session.game_override
+            pid = self.session.game_override
+            self.session.game_pid = pid
+            if pid != self._captured_pid:
+                self._capture(pid)
             return
         pid, tree = find_game_pids()
         self.session.game_tree = tree
@@ -113,6 +157,7 @@ class GameDetector(Collector):
             if pid:
                 self.session.game_name = game_display_name(pid)
                 self.info(f"jogo detectado: {self.session.game_name} (pid {pid})", {"pid": pid})
+                self._capture(pid)
             else:
                 self.session.game_name = None
         if pid and self.session.game_name:
