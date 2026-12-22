@@ -3,8 +3,9 @@
 App desktop (GTK 3) para Linux que monta as **launch options da Steam** de cada jogo a partir de perfis salvos, ajusta
 energia e desempenho da GPU, controla os monitores e grava diagnósticos de stutter durante o jogo.
 
-Feito e testado em Zorin OS 18 / Ubuntu 24.04, GNOME em Wayland, com GPU AMD (RDNA4) e Proton GE/CachyOS. GPUs NVIDIA e
-Intel híbrido também são suportadas na geração do comando.
+Feito em Zorin OS 18 / Ubuntu 24.04, GNOME em Wayland, com Proton GE/CachyOS. A v2.0 foi testada em GPU AMD (RDNA4); a
+v2.1 leva o suporte NVIDIA ao mesmo nível (painel, Diagnóstico, ferramentas e kernel), com fixtures reais de um notebook
+Intel + NVIDIA RTX 4050.
 
 ## Abas
 
@@ -12,10 +13,11 @@ Intel híbrido também são suportadas na geração do comando.
 |---|---|
 | **Steam** | Opções de launch (MangoHud, GameMode, Proton, DXVK, VKD3D, Mesa/RADV, NVIDIA, gamescope) agrupadas em seções. Gera o comando para colar nas propriedades do jogo na Steam e salva/carrega perfis. As opções mudam conforme a GPU alvo (Auto, AMD, NVIDIA, Intel híbrido). |
 | **Steam → gamescope** | Seção própria para rodar o jogo dentro do gamescope: resolução de saída e do jogo, modo de janela, upscale (FSR/NIS), nitidez, limite de FPS, VRR, HDR, mouse/teclado e opções avançadas, além de uma caixa de argumentos livres. Cada opção tem tooltip com o que faz e os valores aceitos. |
-| **Máquina** | Perfil de energia do sistema (`powerprofilesctl`), painel AMD (nível de desempenho e perfil de energia da GPU, "AMD modo jogo"), carregamento do `ntsync` e checklist de kernel. Mantém os controles NVIDIA. |
+| **Máquina** | Perfil de energia do sistema (`powerprofilesctl`), painel AMD (nível e perfil de energia da GPU, "AMD modo jogo"), painel NVIDIA, carregamento do `ntsync` e checklist de kernel (inclui driver NVIDIA e `nvidia-drm.modeset`). |
+| **Máquina → NVIDIA** | Estado ao vivo da GPU (`nvidia-smi`: clocks, uso, VRAM, temperatura, potência, motivos de throttle, pstate), "NVIDIA modo jogo" (trava o clock gráfico), limite de potência e "Restaurar NVIDIA", todos via helper root. Em notebook híbrido só consulta a GPU com a aba visível e a dGPU acordada, para não gastar bateria. A subseção "X11 / nvidia-settings" (PowerMizer, VSync, Allow Flipping) só funciona em sessão X11. |
 | **Monitores** | Diagrama dos monitores: ligar/desligar saídas, trocar a taxa de atualização e "Modo jogo". Usa o Mutter via D-Bus no GNOME (Wayland e X11) e `xrandr` em X11 fora do GNOME. |
-| **Diagnóstico** | Grava uma sessão enquanto o jogo roda (GPU, CPU, processos, IO, journal do kernel, frametimes do MangoHud), detecta stutters, correlaciona com eventos próximos e exporta um `.zip` com `summary.md` e dicas. |
-| **Ferramentas** | Verifica dependências obrigatórias, recomendadas e opcionais, e instala as que têm pacote apt. |
+| **Diagnóstico** | Grava uma sessão enquanto o jogo roda (GPU AMD ou NVIDIA, CPU, processos, IO, journal do kernel, frametimes do MangoHud), detecta stutters, correlaciona com eventos próximos e exporta um `.zip` com `summary.md` e dicas. |
+| **Ferramentas** | Verifica dependências obrigatórias, recomendadas e opcionais do fabricante de GPU ativo, e instala as que têm pacote apt. |
 
 ## Requisitos
 
@@ -24,6 +26,16 @@ Intel híbrido também são suportadas na geração do comando.
 - Recomendados: `mangohud`, `gamemode`, `power-profiles-daemon`, `vulkan-tools`, `mesa-utils`
 
 A aba **Ferramentas** mostra o que falta e instala pelo apt. Não há dependências Python fora da stdlib e do PyGObject.
+
+### NVIDIA
+
+- **Driver proprietário** (`sudo ubuntu-drivers install` e reiniciar). Com o `nouveau` o app só gera o comando e avisa que
+  o painel e o Diagnóstico da GPU precisam do driver proprietário. O `nvidia-smi` vem com o driver.
+- `nvidia-drm.modeset=1` é necessário para Wayland e para o gamescope. O driver 580 já liga por padrão; o checklist de
+  kernel mostra o estado e, se estiver desligado, explica como ativar (o app não edita nada).
+- Opcionais: `nvidia-settings` (só X11), `nvidia-prime` (`prime-select`, só notebook híbrido) e `nvtop`.
+- O `nvidia-settings` usa a extensão NV-CONTROL do X11: em sessão Wayland PowerMizer, VSync e Allow Flipping ficam
+  desabilitados. O painel e o Diagnóstico usam só o `nvidia-smi` e funcionam nas duas sessões.
 
 ## Instalação
 
@@ -93,11 +105,14 @@ gpm/
   tabs/             uma aba (ou painel) por arquivo
   display/          backends de monitor (Mutter, xrandr) e detecção
   gpu/amd.py        leitura do sysfs amdgpu e escrita via helper
+  gpu/nvidia.py     nvidia-smi, throttle, modeset, runtime PM e escrita via helper
+  gpu/helper.py     execução do helper root via pkexec (compartilhado)
   diag/             sessão, coletores, frametimes, correlação, regras, relatório
   tools/deps.py     catálogo de ferramentas e instalação via apt
 helpers/            helper root
-tests/              testes unitários e fixtures (perfis, sysfs AMD, estado do Mutter)
-docs/               plano e relatório da v2.0
+scripts/            collect-nvidia.sh (coleta de fixtures NVIDIA, só leitura)
+tests/              testes unitários e fixtures (perfis, sysfs AMD, saídas reais do nvidia-smi, estado do Mutter)
+docs/               planos e relatórios da v2.0 e da v2.1
 ```
 
 ## Testes
@@ -106,8 +121,12 @@ docs/               plano e relatório da v2.0
 python3 -m unittest discover -s tests
 ```
 
-Os testes não abrem janelas GTK e usam fixtures em vez do hardware real. Um deles garante que, com GPU NVIDIA, o comando
-gerado para os perfis de exemplo é igual ao da v1.8.
+Os testes usam fixtures em vez do hardware real (a GPU NVIDIA é simulada com saídas reais do `nvidia-smi` coletadas num
+notebook). Um deles garante que, com GPU NVIDIA, o comando gerado para os perfis de exemplo é igual ao da v1.8. Os testes da
+aba Máquina montam a janela fora da tela (`Gtk.OffscreenWindow`) e são pulados sem display.
+
+Para coletar fixtures de outra máquina NVIDIA: `scripts/collect-nvidia.sh [pasta]` (só leitura, sem root; remove hostname,
+serial e UUID, mas revise os arquivos antes de enviar).
 
 Para testar o app sem mexer nos seus perfis, use outro `HOME` (a aba Monitores continua agindo nos monitores reais):
 
@@ -122,6 +141,9 @@ HOME=/tmp/gpm-home python3 app.py
 - [docs/PLANO-v2.0.md](docs/PLANO-v2.0.md): especificação da v2.0
 - [docs/RELATORIO-v2.0.md](docs/RELATORIO-v2.0.md): o que foi implementado, decisões, opções deixadas de fora e
   pendências de teste
+- [docs/PLANO-v2.1-nvidia.md](docs/PLANO-v2.1-nvidia.md): especificação do suporte NVIDIA da v2.1
+- [docs/RELATORIO-v2.1.md](docs/RELATORIO-v2.1.md): o que foi implementado na v2.1, fontes das opções NVIDIA, decisões,
+  o que ficou de fora e o roteiro de teste no notebook
 
 ## Licença
 
