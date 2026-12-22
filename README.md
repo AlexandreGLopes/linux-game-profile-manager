@@ -35,7 +35,7 @@ O script (usa `sudo`):
 
 1. instala `python3`, `python3-gi`, `python3-gi-cairo`, `gir1.2-gtk-3.0` e `pkexec` via apt;
 2. copia `app.py` e o pacote `gpm/` para `~/.local/share/game-profile-manager/`;
-3. instala o helper root em `/usr/local/libexec/gpm-amd-helper`;
+3. instala o helper root em `/usr/local/libexec/gpm-helper` (e remove o antigo `gpm-amd-helper`);
 4. cria o lançador `~/.local/bin/game-profile-manager` e o atalho no menu ("Game Profile Manager").
 
 Para rodar sem instalar:
@@ -66,17 +66,21 @@ Os intervalos de coleta ficam em [gpm/diag/config.py](gpm/diag/config.py).
 
 ## Helper root
 
-[helpers/gpm-amd-helper](helpers/gpm-amd-helper) roda via `pkexec` e aceita só três comandos, com allowlist rígida e sem
-shell:
+[helpers/gpm-helper](helpers/gpm-helper) roda via `pkexec` e aceita só estes comandos, com allowlist rígida e sem shell:
 
 ```
-gpm-amd-helper set <cardN> <attr> <valor> [<attr> <valor> ...]   # power_dpm_force_performance_level, pp_power_profile_mode
-gpm-amd-helper modprobe-ntsync
-gpm-amd-helper ntsync-boot on|off                                 # /etc/modules-load.d/ntsync.conf
+gpm-helper set <cardN> <attr> <valor> [<attr> <valor> ...]   # AMD: power_dpm_force_performance_level, pp_power_profile_mode
+gpm-helper modprobe-ntsync
+gpm-helper ntsync-boot on|off                                 # /etc/modules-load.d/ntsync.conf
+gpm-helper nvidia-lock-clocks <idx> <min_mhz> <max_mhz>       # nvidia-smi -i idx -lgc min,max (100-4000 MHz)
+gpm-helper nvidia-reset-clocks <idx>                          # nvidia-smi -i idx -rgc
+gpm-helper nvidia-power-limit <idx> <watts>                   # nvidia-smi -i idx -pl watts (10-1000 W)
 ```
 
-Ele recusa cards que não sejam AMD (vendor `0x1002`). Códigos de saída: 0 ok, 2 argumento inválido, 3 card inválido,
-4 falha ao escrever.
+O `set` recusa cards que não sejam AMD (vendor `0x1002`). Os comandos `nvidia-*` exigem o driver proprietário carregado e
+usam o `nvidia-smi` por caminho absoluto (`/usr/bin` ou `/usr/sbin`); índice de GPU de 0 a 15. Códigos de saída: 0 ok,
+2 argumento inválido, 3 card inválido ou driver NVIDIA não carregado, 4 falha ao escrever/executar (a mensagem do
+`nvidia-smi` é repassada).
 
 ## Estrutura
 

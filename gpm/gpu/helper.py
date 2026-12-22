@@ -2,7 +2,7 @@
 import os
 import subprocess
 
-HELPER = "/usr/local/libexec/gpm-amd-helper"
+HELPER = "/usr/local/libexec/gpm-helper"
 
 
 def helper_available() -> bool:

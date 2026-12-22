@@ -6,7 +6,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
-HELPER_PATH = "/usr/local/libexec/gpm-amd-helper"
+HELPER_PATH = "/usr/local/libexec/gpm-helper"
 REQUIRED, RECOMMENDED, OPTIONAL = "obrigatória", "recomendada", "opcional"
 
 
@@ -42,7 +42,7 @@ CATALOG = [
          ["gamemode"], None, ["wrapper gamemoderun"], RECOMMENDED),
     Tool("pkexec", "pkexec (polkit)", "Pede a senha de administrador para o helper root.", _which("pkexec"),
          ["pkexec"], None, ["helper root (AMD, ntsync, apt)"], REQUIRED),
-    Tool("amd_helper", "Helper AMD do app", "Escreve nível/perfil de energia da GPU e carrega o ntsync.",
+    Tool("amd_helper", "Helper root do app", "Escreve nível/perfil/clocks da GPU (AMD e NVIDIA) e carrega o ntsync.",
          lambda: os.access(HELPER_PATH, os.X_OK), None, None, ["aba Máquina"], RECOMMENDED,
          note="Instalado pelo install.sh."),
     Tool("ppd", "power-profiles-daemon", "Perfis de energia do sistema.", _which("powerprofilesctl"),

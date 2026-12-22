@@ -23,9 +23,10 @@ rm -rf "$INSTALL_DIR/gpm"
 cp -r gpm "$INSTALL_DIR/gpm"
 find "$INSTALL_DIR/gpm" -name __pycache__ -type d -prune -exec rm -rf {} +
 
-echo "Instalando helper root (AMD/ntsync) em /usr/local/libexec..."
+echo "Instalando helper root (AMD/NVIDIA/ntsync) em /usr/local/libexec..."
 sudo install -d -m 0755 /usr/local/libexec
-sudo install -m 0755 -o root -g root helpers/gpm-amd-helper /usr/local/libexec/gpm-amd-helper
+sudo install -m 0755 -o root -g root helpers/gpm-helper /usr/local/libexec/gpm-helper
+sudo rm -f /usr/local/libexec/gpm-amd-helper   # nome antigo (até a v2.0)
 
 echo "Criando lançador..."
 cat > "$BIN_DIR/$APP_ID" <<EOF

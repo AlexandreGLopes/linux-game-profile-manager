@@ -2,12 +2,16 @@
 """Helper root mínimo do Game Profile Manager (executado via pkexec).
 
 Uso:
-  gpm-amd-helper set <cardN> <attr> <valor> [<attr> <valor> ...]
-  gpm-amd-helper modprobe-ntsync
-  gpm-amd-helper ntsync-boot on|off
+  gpm-helper set <cardN> <attr> <valor> [<attr> <valor> ...]        # AMD (sysfs)
+  gpm-helper modprobe-ntsync
+  gpm-helper ntsync-boot on|off
+  gpm-helper nvidia-lock-clocks <idx> <min_mhz> <max_mhz>           # nvidia-smi -i idx -lgc min,max
+  gpm-helper nvidia-reset-clocks <idx>                              # nvidia-smi -i idx -rgc
+  gpm-helper nvidia-power-limit <idx> <watts>                       # nvidia-smi -i idx -pl watts
 
 Allowlist rígida: qualquer outra coisa sai com código 2. Sem shell, sem interpolação.
-Códigos: 0 ok, 2 argumento inválido, 3 card inválido/não-AMD, 4 falha ao escrever.
+Códigos: 0 ok, 2 argumento inválido, 3 card inválido/não-AMD ou driver NVIDIA não carregado,
+4 falha ao escrever/executar (inclui nvidia-smi ausente; a mensagem do nvidia-smi é repassada).
 """
 import os
 import re
@@ -17,6 +21,8 @@ import sys
 SYSFS_DRM = "/sys/class/drm"
 MODULES_CONF = "/etc/modules-load.d/ntsync.conf"
 MODPROBE = "/usr/sbin/modprobe"
+NVIDIA_SMI_PATHS = ("/usr/bin/nvidia-smi", "/usr/sbin/nvidia-smi")
+PROC_NVIDIA = "/proc/driver/nvidia/version"
 
 LEVELS = {"auto", "low", "high", "manual", "profile_standard", "profile_min_sclk",
           "profile_min_mclk", "profile_peak"}
@@ -102,6 +108,56 @@ def cmd_ntsync_boot(mode, path=MODULES_CONF):
     return 0
 
 
+def _int_arg(text, lo, hi, name):
+    if not re.fullmatch(r"[0-9]{1,6}", text):
+        raise ValueError(f"{name} inválido: {text}")
+    n = int(text)
+    if not lo <= n <= hi:
+        raise ValueError(f"{name} fora do intervalo {lo}-{hi}: {n}")
+    return n
+
+
+def validate_nvidia(cmd, args):
+    """Retorna os argumentos do nvidia-smi (sem o executável) ou levanta ValueError."""
+    if cmd == "nvidia-lock-clocks":
+        if len(args) != 3:
+            raise ValueError("uso: nvidia-lock-clocks <idx> <min_mhz> <max_mhz>")
+        idx = _int_arg(args[0], 0, 15, "índice")
+        lo, hi = _int_arg(args[1], 100, 4000, "mínimo (MHz)"), _int_arg(args[2], 100, 4000, "máximo (MHz)")
+        if lo > hi:
+            raise ValueError("mínimo maior que o máximo")
+        return ["-i", str(idx), "-lgc", f"{lo},{hi}"]
+    if cmd == "nvidia-reset-clocks":
+        if len(args) != 1:
+            raise ValueError("uso: nvidia-reset-clocks <idx>")
+        return ["-i", str(_int_arg(args[0], 0, 15, "índice")), "-rgc"]
+    if cmd == "nvidia-power-limit":
+        if len(args) != 2:
+            raise ValueError("uso: nvidia-power-limit <idx> <watts>")
+        return ["-i", str(_int_arg(args[0], 0, 15, "índice")), "-pl", str(_int_arg(args[1], 10, 1000, "watts"))]
+    raise ValueError("comando inválido")
+
+
+def cmd_nvidia(cmd, args, smi_paths=NVIDIA_SMI_PATHS, proc=PROC_NVIDIA, run=subprocess.run):
+    try:
+        smi_args = validate_nvidia(cmd, args)
+    except ValueError as exc:
+        return fail(2, str(exc))
+    if not os.path.exists(proc):
+        return fail(3, "driver proprietário NVIDIA não carregado")
+    smi = next((p for p in smi_paths if os.access(p, os.X_OK)), None)
+    if not smi:
+        return fail(4, "nvidia-smi não encontrado")
+    try:
+        res = run([smi, *smi_args], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return fail(4, f"falha ao executar o nvidia-smi: {exc}")
+    if res.returncode != 0:
+        # o nvidia-smi costuma escrever o erro no stdout; repassa como veio
+        return fail(4, (res.stderr.strip() or res.stdout.strip() or f"nvidia-smi retornou {res.returncode}"))
+    return 0
+
+
 def main(argv):
     if len(argv) < 2:
         return fail(2, __doc__)
@@ -112,6 +168,8 @@ def main(argv):
         return cmd_modprobe_ntsync()
     if cmd == "ntsync-boot" and len(rest) == 1:
         return cmd_ntsync_boot(rest[0])
+    if cmd in ("nvidia-lock-clocks", "nvidia-reset-clocks", "nvidia-power-limit"):
+        return cmd_nvidia(cmd, rest)
     return fail(2, "comando inválido")
 
 

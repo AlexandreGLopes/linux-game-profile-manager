@@ -123,7 +123,7 @@ class AmdPanel:
         self.refresh()
         if ok:
             self.set_status(ok_msg)
-            self.set_output(f"$ gpm-amd-helper set {self.card} " + " ".join(x for p in pairs for x in p) + f"\n{ok_msg}")
+            self.set_output(f"$ gpm-helper set {self.card} " + " ".join(x for p in pairs for x in p) + f"\n{ok_msg}")
         else:
             extra = ""
             if any(a == "pp_power_profile_mode" for a, _ in pairs) and "errno 22" in msg:

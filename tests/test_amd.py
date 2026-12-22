@@ -15,8 +15,8 @@ FIX = ROOT / "tests" / "fixtures"
 
 
 def load_helper():
-    loader = importlib.machinery.SourceFileLoader("gpm_amd_helper", str(ROOT / "helpers" / "gpm-amd-helper"))
-    spec = importlib.util.spec_from_loader("gpm_amd_helper", loader)
+    loader = importlib.machinery.SourceFileLoader("gpm_helper", str(ROOT / "helpers" / "gpm-helper"))
+    spec = importlib.util.spec_from_loader("gpm_helper", loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
