@@ -1,4 +1,5 @@
 """Snapshot do sistema (início e fim) + avisos derivados. Coleta é bloqueante: rodar em thread."""
+import glob
 import os
 import platform
 import re
@@ -9,6 +10,7 @@ from pathlib import Path
 from ... import hardware, sysinfo
 from ...display import layout as L
 from ...gpu import amd, nvidia
+from .system import read_rapl
 
 
 def _run(cmd, timeout=5):
@@ -75,6 +77,20 @@ def nvidia_snapshot(gpus):
     return out
 
 
+def cpu_power_snapshot(root="/sys"):
+    """Limites de potência da CPU Intel (RAPL) + estado do thermald. Só leitura."""
+    thermald = None
+    if shutil.which("systemctl"):
+        ativo = _run(["systemctl", "is-active", "thermald"], timeout=3).strip() == "active"
+        exec_start = _run(["systemctl", "show", "thermald", "-p", "ExecStart", "--value"], timeout=3)
+        thermald = {"active": ativo, "adaptive": "--adaptive" in exec_start}
+    # maior entre os núcleos: em CPUs híbridas os núcleos P preferenciais vão além do cpu0
+    khz = [int(v) for v in (sysinfo.read(f) for f in glob.glob(f"{root}/devices/system/cpu/cpu[0-9]*/cpufreq/cpuinfo_max_freq"))
+           if v.isdigit()]
+    return {"thermald": thermald, "rapl_mmio": read_rapl("intel-rapl-mmio:0", root),
+            "rapl_msr": read_rapl("intel-rapl:0", root), "max_mhz": max(khz) // 1000 if khz else None}
+
+
 def take_snapshot(ctx=None, rebar=True):
     ctx = ctx or {}
     gpus = hardware.detect_gpus()
@@ -93,6 +109,7 @@ def take_snapshot(ctx=None, rebar=True):
         "swap": sysinfo.swap_info(),
         "ntsync": sysinfo.ntsync_present(),
         "vrr": sysinfo.vrr_enabled(),
+        "cpu_power": cpu_power_snapshot(),
         "shader_caches_mb": shader_cache_sizes(),
         "profile": ctx["get_profile"]() if ctx.get("get_profile") else {},
         "profile_note": "perfil aberto na aba Steam ao iniciar a gravação; pode não ser o do jogo",

@@ -14,7 +14,7 @@ def top_cause(stutter_events):
     return c.most_common()
 
 
-def build_recommendations(events, snapshot=None, profile=None, launch=None):
+def build_recommendations(events, snapshot=None, profile=None, launch=None, game_names=None, cpu_freq=None):
     """-> [{'title','why','action'}]"""
     snapshot = snapshot or {}
     profile = profile or {}
@@ -49,10 +49,13 @@ def build_recommendations(events, snapshot=None, profile=None, launch=None):
             why += " Não há swap/zram ativo e pouca RAM livre faz o kernel descartar páginas do jogo."
         recs.append({"title": "Pressão de memória", "why": why,
                      "action": "Feche programas pesados, ative zram/swap e reduza swappiness; veja a aba Máquina → Kernel."})
+    jogo = {n.lower() for n in (game_names or ()) if n}
     ext = Counter()
     for e in warns:
         if e["src"] == "proc" and "fora do jogo" in e["msg"]:
             for name, pct in e["data"].get("top", [])[:2]:
+                if name.lower().endswith(".exe") and name.lower() in jogo:
+                    continue  # o próprio jogo (ou o lançador dele) visto antes da detecção
                 if name not in SYSTEM_PROCS and name not in STEAM_PROCS and pct >= 10:
                     ext[name] += 1
     if ext:
@@ -72,6 +75,31 @@ def build_recommendations(events, snapshot=None, profile=None, launch=None):
         recs.append({"title": f"Processos externos consumindo CPU ({top})",
                      "why": "Picos de CPU fora do jogo roubam tempo da thread principal.",
                      "action": " ".join(acoes)})
+    cp = snapshot.get("cpu_power") or {}
+    if cpu_freq and cpu_freq.get("max_mhz") and cpu_freq["gameplay_max_mhz_p50"] < 0.6 * cpu_freq["max_mhz"] \
+            and cpu_freq["gpu_busy_p50"] < 85:
+        p50, mx = cpu_freq["gameplay_max_mhz_p50"], cpu_freq["max_mhz"]
+        n_pl1 = sum(1 for e in warns if e["data"].get("kind") == "pl1")
+        n_thr = sum(1 for e in warns if e["data"].get("kind") == "throttle")
+        why = "O FPS fica limitado pela CPU. " + (
+            "O Linux não limita a frequência; quem baixa o clock costuma ser o limite de potência do notebook "
+            "(thermald/firmware)." if n_thr else
+            "A CPU não está no limite de temperatura nem de frequência do Linux; quem baixa o clock costuma ser "
+            "o limite de potência do notebook (thermald/firmware).")
+        if n_pl1:
+            why += f" O PL1 baixou durante a sessão ({n_pl1} avisos)."
+        if n_thr:
+            why += f" Houve limitação térmica (PROCHOT) {n_thr} vezes."
+        td = cp.get("thermald") or {}
+        if td.get("active") and td.get("adaptive"):
+            action = ("Teste uma sessão com o thermald parado (sudo systemctl stop thermald; depois sudo systemctl "
+                      "start thermald) e compare. Se mudar, o thermald --adaptive está aplicando as tabelas térmicas "
+                      "da BIOS. Também ajuda limitar o FPS nos menus para não acumular calor.")
+        else:
+            action = ("Verifique o modo de desempenho do notebook (tecla/aplicativo do fabricante, carregador ligado) "
+                      "e limite o FPS nos menus para não acumular calor.")
+        recs.append({"title": f"CPU presa em ~{p50 / 1000:.1f} GHz durante o jogo (máximo da CPU: {mx / 1000:.1f} GHz), "
+                              "com a GPU folgada", "why": why, "action": action})
     if any(e["src"] == "kernel" and "split lock" in e["msg"].lower() for e in events):
         recs.append({"title": "Split lock detectado no kernel",
                      "why": "O kernel penaliza (trava) processos que fazem split locks, comum em jogos Windows/Proton.",

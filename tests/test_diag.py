@@ -370,5 +370,225 @@ class CpuFreqTest(unittest.TestCase):
         self.assertIn("cpu0", drops[0]["msg"])
 
 
+class LauncherExcludedTest(unittest.TestCase):
+    """O lançador do jogo (LOTF2.exe) tem o AppID no ambiente e não conta como processo externo."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+        fake_proc(self.root, 10, "LOTF2.exe", "Z:/g/LOTF2.exe", 0)
+        fake_proc(self.root, 11, "steamwebhelper", "steamwebhelper", 0, env=False)
+        self.s = Session(collectors=[])
+        self.c = processes.ExternalProcessCollector(self.s)
+        self.c.setup()
+        self.c.proc_root = self.root
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _tick(self, ticks):
+        import time as _t
+        for pid in (10, 11):
+            if (Path(self.root) / str(pid)).exists():
+                text = (Path(self.root) / str(pid) / "stat").read_text()
+                comm = text[text.index("(") + 1:text.rindex(")")]
+                (Path(self.root) / str(pid) / "stat").write_text(
+                    f"{pid} ({comm}) S 1 0 0 0 0 0 0 0 0 0 {ticks} 0 0 0 20 0 3 0 0 0 0")
+        self.c.prev_t = _t.monotonic() - 1.0
+        self.c.tick()
+
+    def test_launcher_not_in_external_warning_but_webhelper_is(self):
+        self._tick(0)
+        self._tick(90)
+        warns = [e for e in self.s.events if "fora do jogo" in e["msg"]]
+        self.assertEqual(len(warns), 1)
+        nomes = [n for n, _p in warns[0]["data"]["top"]]
+        self.assertEqual(nomes, ["steamwebhelper"])
+        self.assertEqual(self.c._steam_game, {10: True, 11: False})
+
+    def test_cache_drops_vanished_pid(self):
+        import shutil
+        self._tick(0)
+        self._tick(90)
+        self.assertIn(10, self.c._steam_game)
+        shutil.rmtree(Path(self.root) / "10")
+        self._tick(180)
+        self.assertNotIn(10, self.c._steam_game)
+
+    def test_recommendation_ignores_game_names(self):
+        from gpm.diag import rules
+        ev = [{"src": "proc", "level": "warn", "msg": "processos fora do jogo usando CPU: x", "mono": 1,
+               "data": {"top": [["LOTF2-Win64-Shipping.exe", 60.0]]}}]
+        recs = lambda **kw: [r for r in rules.build_recommendations(ev, **kw) if "externos" in r["title"]]  # noqa: E731
+        self.assertEqual(len(recs()), 1)
+        self.assertEqual(recs(game_names={"lotf2-win64-shipping.exe"}), [])
+        self.assertEqual(recs(game_names={"LOTF2-Win64-Shipping.exe"}), [])
+
+
+def fake_sysfs(root, mmio=None, msr=None, temp=None, pkg_throttle=None, core_throttle=None):
+    """Monta um /sys falso. mmio/msr: lista de (nome, µW) na ordem dos constraints."""
+    root = Path(root)
+    for dom, cons in (("intel-rapl-mmio:0", mmio), ("intel-rapl:0", msr)):
+        for n, (name, uw) in enumerate(cons or []):
+            d = root / "class/powercap" / dom
+            d.mkdir(parents=True, exist_ok=True)
+            (d / f"constraint_{n}_name").write_text(name + "\n")
+            (d / f"constraint_{n}_power_limit_uw").write_text(f"{uw}\n")
+    if temp is not None:
+        h = root / "class/hwmon/hwmon3"
+        h.mkdir(parents=True, exist_ok=True)
+        (h / "name").write_text("coretemp\n")
+        (h / "temp1_label").write_text("Core 0\n")
+        (h / "temp1_input").write_text("30000\n")
+        (h / "temp2_label").write_text("Package id 0\n")
+        (h / "temp2_input").write_text(f"{temp}\n")
+    for i, (pkg, core) in enumerate(zip(pkg_throttle or [], core_throttle or [])):
+        d = root / f"devices/system/cpu/cpu{i}/thermal_throttle"
+        d.mkdir(parents=True, exist_ok=True)
+        if i == 0 and pkg is not None:
+            (d / "package_throttle_count").write_text(f"{pkg}\n")
+        (d / "core_throttle_count").write_text(f"{core}\n")
+
+
+class RaplReadTest(unittest.TestCase):
+    def test_names_in_any_order_and_microwatts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_sysfs(tmp, mmio=[("short_term", 64000000), ("long_term", 45000000)],
+                       msr=[("long_term", 200000000), ("short_term", 200000000)])
+            self.assertEqual(system.read_rapl("intel-rapl-mmio:0", tmp), {"pl1_w": 45.0, "pl2_w": 64.0})
+            self.assertEqual(system.read_rapl("intel-rapl:0", tmp), {"pl1_w": 200.0, "pl2_w": 200.0})
+            self.assertIsNone(system.read_rapl("intel-rapl:1", tmp))
+
+    def test_coretemp_prefers_package_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_sysfs(tmp, temp=76000)
+            self.assertEqual(system.read_milli_c(system.find_coretemp(tmp)), 76.0)
+
+
+class CpuPowerCollectorTest(unittest.TestCase):
+    def _make(self, tmp, **kw):
+        fake_sysfs(tmp, **kw)
+        c = system.CpuPowerCollector(Session(collectors=[]))
+        c.root = tmp
+        c.setup()
+        return c
+
+    @staticmethod
+    def _set_pl1(tmp, watts):
+        (Path(tmp) / "class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw").write_text(f"{int(watts * 1e6)}\n")
+
+    def _kinds(self, c):
+        return [e["data"].get("kind") for e in c.session.events if e["level"] == "warn"]
+
+    def test_pl1_warns_on_big_drop_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c = self._make(tmp, mmio=[("long_term", 45000000), ("short_term", 64000000)])
+            c.tick()
+            self._set_pl1(tmp, 42)
+            c.tick()
+            self.assertEqual(self._kinds(c), [])
+            self._set_pl1(tmp, 25)
+            c.tick()
+            self.assertEqual(self._kinds(c), ["pl1"])
+            self.assertIn("de 45 W para 25 W", c.session.events[-1]["msg"])
+            self.assertEqual(c.session.latest["cpupower"]["pl1_w"], 25.0)
+
+    def test_throttle_warns_only_after_three_ticks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c = self._make(tmp, temp=90000, pkg_throttle=[0], core_throttle=[0])
+            pkg = Path(tmp) / "devices/system/cpu/cpu0/thermal_throttle/package_throttle_count"
+            for n in (5, 10):
+                pkg.write_text(f"{n}\n")
+                c.tick()
+            self.assertEqual(self._kinds(c), [])
+            pkg.write_text("15\n")
+            c.tick()
+            self.assertEqual(self._kinds(c), ["throttle"])
+            self.assertIn("pacote a 90°C", c.session.events[-1]["msg"])
+
+    def test_throttle_streak_resets_without_increase(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c = self._make(tmp, pkg_throttle=[0], core_throttle=[0])
+            pkg = Path(tmp) / "devices/system/cpu/cpu0/thermal_throttle/package_throttle_count"
+            for n in (1, 2, 2, 3, 4):
+                pkg.write_text(f"{n}\n")
+                c.tick()
+            self.assertEqual(self._kinds(c), [])
+
+    def test_setup_without_sources_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c = system.CpuPowerCollector(Session(collectors=[]))
+            c.root = tmp
+            with self.assertRaises(RuntimeError):
+                c.setup()
+
+
+class CpuPowerSnapshotTest(unittest.TestCase):
+    def test_thermald_active_and_adaptive(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_sysfs(tmp, mmio=[("long_term", 45000000), ("short_term", 64000000)])
+            cpu0 = Path(tmp) / "devices/system/cpu/cpu0/cpufreq"
+            cpu0.mkdir(parents=True)
+            (cpu0 / "cpuinfo_max_freq").write_text("4900000\n")
+
+            def fake_run(cmd, timeout=5):
+                return "active\n" if "is-active" in cmd else "{ path=/usr/sbin/thermald ; argv[]=/usr/sbin/thermald --systemd --dbus-enable --adaptive ; }\n"
+
+            with mock.patch.object(snapshot.shutil, "which", return_value="/bin/systemctl"), \
+                    mock.patch.object(snapshot, "_run", fake_run):
+                cp = snapshot.cpu_power_snapshot(tmp)
+        self.assertEqual(cp["thermald"], {"active": True, "adaptive": True})
+        self.assertEqual(cp["rapl_mmio"], {"pl1_w": 45.0, "pl2_w": 64.0})
+        self.assertIsNone(cp["rapl_msr"])
+        self.assertEqual(cp["max_mhz"], 4900)
+
+    def test_no_systemctl(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(snapshot.shutil, "which", return_value=None):
+            cp = snapshot.cpu_power_snapshot(tmp)
+        self.assertIsNone(cp["thermald"])
+        self.assertIsNone(cp["max_mhz"])
+
+
+class CpuStuckRuleTest(unittest.TestCase):
+    @staticmethod
+    def _rec(p50=2100, busy=64, thermald=None, events=()):
+        from gpm.diag import rules
+        snap = {"cpu_power": {"thermald": thermald, "max_mhz": 4900}}
+        cf = {"gameplay_max_mhz_p50": p50, "max_mhz": 4900, "gpu_busy_p50": busy}
+        return [r for r in rules.build_recommendations(list(events), snap, cpu_freq=cf) if "CPU presa" in r["title"]]
+
+    def test_fires_and_action_depends_on_thermald(self):
+        r = self._rec(thermald={"active": True, "adaptive": True})
+        self.assertEqual(len(r), 1)
+        self.assertIn("~2.1 GHz", r[0]["title"])
+        self.assertIn("4.9 GHz", r[0]["title"])
+        self.assertIn("thermald parado", r[0]["action"])
+        r = self._rec(thermald={"active": False, "adaptive": False})
+        self.assertIn("modo de desempenho", r[0]["action"])
+        self.assertIn("modo de desempenho", self._rec()[0]["action"])
+
+    def test_does_not_fire(self):
+        self.assertEqual(self._rec(busy=95), [])
+        self.assertEqual(self._rec(p50=4000), [])
+
+    def test_why_counts_pl1_and_throttle_warns(self):
+        ev = [{"src": "cpupower", "level": "warn", "msg": "x", "mono": 1, "data": {"kind": "pl1"}},
+              {"src": "cpupower", "level": "warn", "msg": "y", "mono": 2, "data": {"kind": "throttle"}}]
+        why = self._rec(events=ev)[0]["why"]
+        self.assertIn("PL1 baixou durante a sessão (1 avisos)", why)
+        self.assertIn("PROCHOT) 1 vezes", why)
+
+    def test_cpu_freq_stats_alignment(self):
+        from gpm.diag import report
+        rings = {"game": [(i * 0.25, {"cpu_pct": 150}) for i in range(40)],
+                 "cpu": [(i * 1.0, {"max_mhz": 2100}) for i in range(12)],
+                 "gpu": [(i * 0.25, {"busy": 60}) for i in range(40)]}
+        st = report.cpu_freq_stats(rings, 4900)
+        self.assertEqual(st, {"gameplay_max_mhz_p50": 2100, "max_mhz": 4900, "gpu_busy_p50": 60})
+        self.assertIsNone(report.cpu_freq_stats({"game": rings["game"][:10], "cpu": rings["cpu"]}, 4900))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -75,6 +75,53 @@ def parse_diskstats(text):
     return out
 
 
+# ---------------------------------------------------------------- limite de potência / temperatura Intel (só leitura)
+def read_rapl(domain, root="/sys"):
+    """Limites do RAPL (sem root) de /sys/class/powercap/<domain> -> {'pl1_w', 'pl2_w'} em W ou None.
+
+    domain: 'intel-rapl:0' (via MSR) ou 'intel-rapl-mmio:0' (via MMIO). PL1 é o constraint 'long_term' e PL2 o
+    'short_term'; os índices variam, então a busca é pelo nome. O consumo real (energy_uj) é só de root: não é lido.
+    """
+    base = f"{root}/class/powercap/{domain}"
+    out = {}
+    for n in range(4):
+        name = read(f"{base}/constraint_{n}_name")
+        key = {"long_term": "pl1_w", "short_term": "pl2_w"}.get(name)
+        v = read(f"{base}/constraint_{n}_power_limit_uw")
+        if key and v.isdigit():
+            out[key] = round(int(v) / 1e6, 1)
+    return out or None
+
+
+def find_coretemp(root="/sys"):
+    """Caminho do temp*_input 'Package' do hwmon coretemp (CPU Intel), ou None."""
+    for h in sorted(glob.glob(f"{root}/class/hwmon/hwmon*")):
+        if read(f"{h}/name") != "coretemp":
+            continue
+        for lab in sorted(glob.glob(f"{h}/temp*_label")):
+            if read(lab).startswith("Package"):
+                return lab.replace("_label", "_input")
+        return f"{h}/temp1_input"
+    return None
+
+
+def read_milli_c(path):
+    v = read(path) if path else ""
+    return int(v) / 1000 if v.isdigit() else None
+
+
+def throttle_paths(root="/sys"):
+    """-> (arquivo package_throttle_count do cpu0 ou None, [core_throttle_count de todos os cpus])."""
+    cpu = f"{root}/devices/system/cpu"
+    pkg = f"{cpu}/cpu0/thermal_throttle/package_throttle_count"
+    cores = sorted(glob.glob(f"{cpu}/cpu[0-9]*/thermal_throttle/core_throttle_count"))
+    return (pkg if Path(pkg).exists() else None), cores
+
+
+def sum_counts(paths):
+    return sum(int(v) for v in (read(p) for p in paths) if v.isdigit())
+
+
 # ---------------------------------------------------------------- coletores
 class CpuCollector(Collector):
     src = "cpu"
@@ -197,3 +244,63 @@ class DiskCollector(Collector):
         self.sample({"read_mb_s": round(rd, 1), "write_mb_s": round(wr, 1)})
         if rd > self.th.disk_read_mb_s:
             self.warn("diskread", f"leitura de disco alta: {rd:.0f} MB/s", {"mb_s": rd})
+
+
+class CpuPowerCollector(Collector):
+    """Limite de potência (RAPL), temperatura do pacote e limitação térmica da CPU Intel. Só leitura, sem root."""
+    src = "cpupower"
+    interval = 1.0
+
+    def setup(self):
+        self.root = getattr(self, "root", "/sys")
+        self.mmio = read_rapl("intel-rapl-mmio:0", self.root)
+        self.msr = read_rapl("intel-rapl:0", self.root)
+        self.temp_path = find_coretemp(self.root)
+        self.pkg_path, self.core_paths = throttle_paths(self.root)
+        if not (self.mmio or self.msr or self.temp_path or self.pkg_path or self.core_paths):
+            raise RuntimeError("sem RAPL/coretemp Intel")
+        self.pl1_peak = 0.0
+        self.thr_streak = 0
+        self.prev_t = time.monotonic()
+        self.prev_pkg = sum_counts([self.pkg_path]) if self.pkg_path else 0
+        self.prev_core = sum_counts(self.core_paths)
+
+    def tick(self):
+        now = time.monotonic()
+        dt = max(now - self.prev_t, 1e-3)
+        self.prev_t = now
+        values = {}
+        mmio = read_rapl("intel-rapl-mmio:0", self.root)
+        pl1 = mmio.get("pl1_w") if mmio else None
+        if mmio:
+            values.update({k: v for k, v in mmio.items()})
+        msr = read_rapl("intel-rapl:0", self.root)
+        if msr and "pl1_w" in msr:
+            values["pl1_msr_w"] = msr["pl1_w"]
+        temp = read_milli_c(self.temp_path)
+        if temp is not None:
+            values["pkg_temp_c"] = temp
+        pkg_s = None
+        if self.pkg_path:
+            cur = sum_counts([self.pkg_path])
+            pkg_s = max(cur - self.prev_pkg, 0) / dt
+            self.prev_pkg = cur
+            values["pkg_throttle_s"] = round(pkg_s, 1)
+        if self.core_paths:
+            cur = sum_counts(self.core_paths)
+            values["core_throttle_s"] = round(max(cur - self.prev_core, 0) / dt, 1)
+            self.prev_core = cur
+        self.sample(values)
+
+        if pl1 is not None:
+            self.pl1_peak = max(self.pl1_peak, pl1)
+            if self.pl1_peak and pl1 < 0.9 * self.pl1_peak:
+                pico = self.pl1_peak
+                self.warn("pl1", f"limite de potência da CPU (PL1) baixou de {pico:.0f} W para {pl1:.0f} W "
+                                 "durante a sessão (thermald/firmware)", {"kind": "pl1", "pl1_w": pl1, "peak_w": pico},
+                          cooldown=30)
+        self.thr_streak = self.thr_streak + 1 if pkg_s else 0
+        if self.thr_streak >= 3:
+            graus = f"{temp:.0f}°C" if temp is not None else "temperatura desconhecida"
+            self.warn("throttle", f"CPU em limitação térmica (PROCHOT): {pkg_s:.0f} eventos/s, pacote a {graus}",
+                      {"kind": "throttle", "events_s": pkg_s}, cooldown=30)

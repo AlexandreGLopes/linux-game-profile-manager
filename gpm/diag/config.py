@@ -40,3 +40,4 @@ class Thresholds:
     loading_peak_ms: float = 250.0
     loading_pad_s: float = 5.0
     loading_initial_s: float = 180.0
+    loading_chain_gap_s: float = 30.0   # janelas de carregamento até este intervalo da anterior fazem parte da fase inicial

@@ -18,7 +18,7 @@ from .collectors.gpu_nvidia import GpuNvidiaCollector
 from .collectors.journal import JournalCollector
 from .collectors.processes import (ExternalProcessCollector, GameDetector, GameProcessCollector)
 from .collectors.snapshot import monitors_info, snapshot_warnings, take_snapshot
-from .collectors.system import CpuCollector, DiskCollector, MemoryCollector, PsiCollector
+from .collectors.system import CpuCollector, CpuPowerCollector, DiskCollector, MemoryCollector, PsiCollector
 from . import launch
 from .config import Thresholds
 
@@ -102,7 +102,7 @@ class Session:
         return []
 
     def default_collectors(self):
-        return self.gpu_collectors() + [CpuCollector, PsiCollector, MemoryCollector, DiskCollector, GameDetector,
+        return self.gpu_collectors() + [CpuCollector, CpuPowerCollector, PsiCollector, MemoryCollector, DiskCollector, GameDetector,
                                         GameProcessCollector, ExternalProcessCollector, JournalCollector,
                                         FrametimeCollector, ProtonLogCollector]
 

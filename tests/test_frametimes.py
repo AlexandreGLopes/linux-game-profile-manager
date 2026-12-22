@@ -268,6 +268,37 @@ class SplitPhases(unittest.TestCase):
         self.assertEqual(len(r["loading_events"]), 1)
         self.assertEqual(len(r["gameplay_ft"]), len(fts) - round(r["excluded_s"] / 0.017))
 
+    def test_real_session_chain_and_late_window(self):
+        # 163 s a 17 ms; carregamento em 28, 37, 38,3, 38,6 (cadeia [23, 43,6]) e em 135 (fora da cadeia)
+        times, fts = self._frames([(17.0, 9588)])
+        t0 = times[0]
+        evs = [_stutter_ev(t0 + x, 300, "io/streaming") for x in (28, 37, 38.3, 38.6, 135)]
+        r = frametimes.split_phases(times, fts, evs, self.th)
+        self.assertAlmostEqual(r["initial_end"], t0 + 43.6)
+        n_gp = len(r["gameplay_ft"])
+        n_depois = sum(1 for t in times if 43.6 < t - t0 < 130 or t - t0 > 140)
+        self.assertAlmostEqual(n_gp, n_depois, delta=3)
+        self.assertAlmostEqual(r["excluded_s"], 43.6 + 10, delta=0.5)
+
+    def test_initial_windows_20s_apart_are_chained(self):
+        times, fts = self._frames([(17.0, 9000)])  # ~153 s
+        t0 = times[0]
+        evs = [_stutter_ev(t0 + 10, 300, "io/streaming"), _stutter_ev(t0 + 35, 300, "io/streaming")]
+        r = frametimes.split_phases(times, fts, evs, self.th)  # janelas [5,15] e [30,40]: 15 s de intervalo
+        self.assertAlmostEqual(r["initial_end"], t0 + 40)
+        evs = [_stutter_ev(t0 + 10, 300, "io/streaming"), _stutter_ev(t0 + 40, 300, "io/streaming")]
+        r = frametimes.split_phases(times, fts, evs, self.th)  # [5,15] e [35,45]: 20 s de intervalo
+        self.assertAlmostEqual(r["initial_end"], t0 + 45)
+
+    def test_initial_windows_40s_apart_are_not_chained(self):
+        times, fts = self._frames([(17.0, 9000)])
+        t0 = times[0]
+        evs = [_stutter_ev(t0 + 10, 300, "io/streaming"), _stutter_ev(t0 + 60, 300, "io/streaming")]
+        r = frametimes.split_phases(times, fts, evs, self.th)  # [5,15] e [55,65]: 40 s de intervalo
+        self.assertAlmostEqual(r["initial_end"], t0 + 15)
+        self.assertAlmostEqual(r["excluded_s"], 15 + 10, delta=0.5)  # a segunda janela é excluída sozinha
+
+
     def test_summary_has_gameplay_and_loading_sections(self):
         from gpm.diag import report
         times, fts = self._frames([(4.0, 5000), (1000.0, 1), (17.0, 3529)])

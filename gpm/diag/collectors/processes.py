@@ -215,15 +215,22 @@ class ExternalProcessCollector(Collector):
         self.interval = self.th.proc_interval
         self.prev = {}
         self.prev_t = time.monotonic()
+        self.proc_root = "/proc"
+        self._steam_game = {}   # pid -> tem STEAM_COMPAT_APP_ID no ambiente (lançador do jogo que a detecção ainda não pegou)
+
+    def _is_steam_game(self, pid):
+        if pid not in self._steam_game:
+            self._steam_game[pid] = proc_env_has(pid, "STEAM_COMPAT_APP_ID", self.proc_root)
+        return self._steam_game[pid]
 
     def tick(self):
         now = time.monotonic()
         dt = max(now - self.prev_t, 1e-3)
         cur, usage = {}, []
         game = self.session.game_tree or set()
-        for pid in list_pids():
+        for pid in list_pids(self.proc_root):
             try:
-                with open(f"/proc/{pid}/stat") as fh:
+                with open(f"{self.proc_root}/{pid}/stat") as fh:
                     parsed = fast_ticks(fh.read())
             except OSError:
                 continue
@@ -235,7 +242,12 @@ class ExternalProcessCollector(Collector):
             cur[pid] = ticks
             prev = self.prev.get(pid)
             if prev is not None and ticks != prev and pid != SELF_PID and pid not in game:
-                usage.append((100 * (ticks - prev) / CLK_TCK / dt, pid, comm))
+                pct = 100 * (ticks - prev) / CLK_TCK / dt
+                # o ambiente só é lido de quem usou CPU de verdade (evita ler o environ de centenas de processos)
+                if pct > 1 and self._is_steam_game(pid):
+                    continue
+                usage.append((pct, pid, comm))
+        self._steam_game = {p: v for p, v in self._steam_game.items() if p in cur}
         self.prev, self.prev_t = cur, now
         usage.sort(reverse=True)
         self.sample({"top_name": usage[0][2] if usage else "", "top_pct": round(usage[0][0], 1) if usage else 0,

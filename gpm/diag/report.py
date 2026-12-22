@@ -1,4 +1,6 @@
 """summary.md. A versão completa (stutters, causas, recomendações) é estendida na fase 7."""
+import bisect
+import statistics
 import time
 from collections import Counter
 
@@ -70,6 +72,33 @@ def launch_section(info):
     return lines + [""]
 
 
+def cpu_freq_stats(rings, max_mhz, min_samples=30, max_gap_s=0.5):
+    """Mediana de cpu.max_mhz e de gpu.busy nas amostras de gameplay (game.cpu_pct >= 100), alinhadas pelo tempo
+    monotônico (até max_gap_s de diferença). Sem alinhamento seguro da GPU, usa as amostras com busy >= 10.
+    -> dict para rules.build_recommendations(cpu_freq=...) ou None se houver menos de min_samples amostras."""
+    if not max_mhz:
+        return None
+    game = [t for t, v in rings.get("game", []) if (v.get("cpu_pct") or 0) >= 100]
+    cpu = [(t, v["max_mhz"]) for t, v in rings.get("cpu", []) if v.get("max_mhz")]
+    gpu = [(t, v["busy"]) for t, v in rings.get("gpu", []) if v.get("busy") is not None]
+
+    def nearest(series, keys, t):
+        i = bisect.bisect_left(keys, t)
+        best = min((series[j] for j in (i - 1, i) if 0 <= j < len(series)), key=lambda x: abs(x[0] - t), default=None)
+        return best[1] if best and abs(best[0] - t) <= max_gap_s else None
+
+    cpu_keys, gpu_keys = [x[0] for x in cpu], [x[0] for x in gpu]
+    freqs = [f for f in (nearest(cpu, cpu_keys, t) for t in game) if f is not None]
+    if len(freqs) < min_samples:
+        return None
+    busy = [b for b in (nearest(gpu, gpu_keys, t) for t in game) if b is not None]
+    if len(busy) < min_samples:
+        busy = [b for _t, b in gpu if b >= 10]
+    if len(busy) < min_samples:
+        return None
+    return {"gameplay_max_mhz_p50": statistics.median(freqs), "max_mhz": max_mhz, "gpu_busy_p50": statistics.median(busy)}
+
+
 def build_summary(session):
     end = session.ended or time.time()
     dur = end - (session.started or end)
@@ -121,8 +150,12 @@ def build_summary(session):
     snap_warn = [e["msg"] for e in events if e["src"] == "snapshot" and e["level"] == "warn"]
     if snap_warn:
         lines += ["## Avisos do snapshot", ""] + [f"- {w}" for w in snap_warn] + [""]
+    with session._lock:
+        rings = {k: list(v) for k, v in session.rings.items()}
+    cpu_freq = cpu_freq_stats(rings, ((session.snapshot_start or {}).get("cpu_power") or {}).get("max_mhz"))
+    nomes_jogo = set(session.game_seen) | ({session.game_name} - {None})
     recs = rules.build_recommendations(events, session.snapshot_start, session.context.get("get_profile", lambda: {})(),
-                                       getattr(session, "launch_info", None))
+                                       getattr(session, "launch_info", None), game_names=nomes_jogo, cpu_freq=cpu_freq)
     if recs:
         lines += ["## Recomendações", ""]
         for r in recs:

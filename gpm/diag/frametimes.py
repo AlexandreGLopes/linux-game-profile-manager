@@ -218,12 +218,15 @@ def split_phases(times, frametimes_ms, stutter_events, th):
         else:
             wins.append([a, b])
     initial_end = None
-    if times and wins:
-        limit = times[0] + th.loading_initial_s
-        early = [w for w in wins if w[0] <= limit]
-        if early:
-            initial_end = max(w[1] for w in early)
-            wins = [w for w in wins if w[0] > limit]
+    if times and wins and wins[0][0] <= times[0] + th.loading_initial_s:
+        # fase inicial = só o primeiro bloco contínuo de carregamento: encadeia as janelas seguintes que
+        # começam a até loading_chain_gap_s do fim da anterior; as demais seguem excluídas individualmente
+        n = 1
+        initial_end = wins[0][1]
+        while n < len(wins) and wins[n][0] - initial_end <= th.loading_chain_gap_s:
+            initial_end = wins[n][1]
+            n += 1
+        wins = wins[n:]
     starts = [w[0] for w in wins]  # janelas já ordenadas e sem sobreposição
     gameplay, excluded = [], 0.0
     for t, ft in zip(times, frametimes_ms):
