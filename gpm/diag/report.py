@@ -18,7 +18,7 @@ def build_summary(session):
     lines = ["# Resumo da sessão de diagnóstico", "",
              f"- Início: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(session.started or end))}",
              f"- Duração: {fmt_duration(dur)}",
-             f"- Jogo detectado: {session.game_name or 'nenhum'}",
+             f"- Jogo detectado: {session.main_game_name() or 'nenhum'}",
              f"- Eventos: {len(events)} (stutter: {levels.get('stutter', 0)}, avisos: {levels.get('warn', 0)}, marcas: {levels.get('mark', 0)})",
              ""]
     det = getattr(session, "detector", None)

@@ -93,5 +93,71 @@ class SessionTest(unittest.TestCase):
                 self.assertTrue(any(x.endswith(n) for x in names), n)
 
 
+def fake_proc(root, pid, comm, cmdline, ticks, env=True):
+    d = Path(root) / str(pid)
+    d.mkdir()
+    (d / "stat").write_text(f"{pid} ({comm}) S 1 0 0 0 0 0 0 0 0 0 {ticks} 0 0 0 20 0 3 0 0 0 0")
+    (d / "cmdline").write_bytes(cmdline.replace(" ", "\0").encode())
+    (d / "environ").write_bytes(b"STEAM_COMPAT_APP_ID=123\0" if env else b"HOME=/x\0")
+
+
+class GameDetectionTest(unittest.TestCase):
+    """Reproduz a sessão real do Lords of the Fallen 2 (Unreal renomeia a thread principal para GameThread)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        r = self.tmp.name
+        fake_proc(r, 100, "srt-bwrap", "/usr/bin/srt-bwrap --args proton waitforexitandrun Z:/g/LOTF2.exe", 50)
+        fake_proc(r, 200, "GameThread", "Z:/games/LOTF2/LOTF2.exe -dx12", 90000)
+        fake_proc(r, 300, "xalia.exe", "C:/windows/xalia.exe", 10)
+        fake_proc(r, 400, "services.exe", "C:/windows/system32/services.exe", 20)
+        fake_proc(r, 500, "bash", "bash", 99999, env=False)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_picks_game_and_names_it_by_exe(self):
+        pid, tree = processes.find_game_pids(self.tmp.name)
+        self.assertEqual(pid, 200)
+        self.assertEqual(tree, {100, 200, 300, 400})
+        self.assertEqual(processes.game_display_name(200, self.tmp.name), "LOTF2.exe")
+
+    def test_launcher_and_helpers_are_never_the_game(self):
+        import shutil
+        shutil.rmtree(Path(self.tmp.name) / "200")
+        pid, _tree = processes.find_game_pids(self.tmp.name)
+        self.assertIsNone(pid)  # sobra só srt-bwrap, xalia.exe e services.exe
+
+    def test_summary_uses_longest_detected_name(self):
+        s = Session(collectors=[])
+        s.game_seen.update({"LOTF2.exe": 360, "xalia.exe": 5})
+        s.game_name = "xalia.exe"
+        self.assertEqual(s.main_game_name(), "LOTF2.exe")
+
+    def test_game_values_cleared_when_game_goes_away(self):
+        s = Session(collectors=[])
+        c = processes.GameProcessCollector(s)
+        c.setup()
+        s.sample("game", {"cpu_pct": 1443.0})
+        c.prev = (0, 0, 12245)
+        s.game_pid = None
+        c.tick()
+        self.assertNotIn("game", s.latest)
+
+
+class RecommendationTest(unittest.TestCase):
+    def test_external_ignores_session_processes(self):
+        from gpm.diag import rules
+        ev = [{"src": "proc", "level": "warn", "msg": "processos fora do jogo usando CPU: x", "mono": 1,
+               "data": {"top": [["steamwebhelper", 35.0], ["Xorg", 12.0]]}},
+              {"src": "proc", "level": "warn", "msg": "processos fora do jogo usando CPU: x", "mono": 2,
+               "data": {"top": [["steamwebhelper", 31.0], ["gnome-shell", 4.5]]}}]
+        recs = [r for r in rules.build_recommendations(ev) if "externos" in r["title"]]
+        self.assertEqual(len(recs), 1)
+        self.assertIn("steamwebhelper", recs[0]["title"])
+        self.assertNotIn("Xorg", recs[0]["title"])
+        self.assertNotIn("gnome-shell", recs[0]["title"])
+
+
 if __name__ == "__main__":
     unittest.main()

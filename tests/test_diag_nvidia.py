@@ -87,7 +87,7 @@ class GpuNvidiaCollectorTest(unittest.TestCase):
             c.tick()
 
     def test_powercap_warning(self):
-        s, c = make([line(clocks_event_reasons__active="0x0000000000000004")])
+        s, c = make([line(clocks_event_reasons__active="0x0000000000000004", utilization__gpu=95)])
         c.tick()
         w = warns(s)
         self.assertEqual(len(w), 1)
@@ -95,18 +95,25 @@ class GpuNvidiaCollectorTest(unittest.TestCase):
         self.assertEqual(w[0]["data"]["kind"], "powercap")
 
     def test_brake_is_powercap(self):
-        s, c = make([line(clocks_event_reasons__active="0x0000000000000080")])
+        s, c = make([line(clocks_event_reasons__active="0x0000000000000080", utilization__gpu=95)])
         c.tick()
         self.assertEqual(warns(s)[0]["data"]["kind"], "powercap")
 
     def test_temp_by_reason_and_by_value(self):
-        s, c = make([line(clocks_event_reasons__active="0x0000000000000040", temperature__gpu=70)])
+        s, c = make([line(clocks_event_reasons__active="0x0000000000000040", temperature__gpu=70, utilization__gpu=95)])
         c.tick()
         self.assertEqual(warns(s)[0]["data"]["kind"], "temp")
+        self.assertIn("limitada por temperatura a 70°C", warns(s)[0]["msg"])  # 70°C não é "quente"
         s, c = make([line(temperature__gpu=88)])
         c.tick()
         self.assertIn("88", warns(s)[0]["msg"])
         s, c = make([line(temperature__gpu=87)])  # 87 não passa de 87
+        c.tick()
+        self.assertEqual(warns(s), [])
+
+    def test_reasons_at_idle_do_not_warn(self):
+        # notebook em P3/P8: o driver marca SwPowerCap + SwThermalSlowdown (0x24) com a GPU parada
+        s, c = make([line(clocks_event_reasons__active="0x0000000000000024", temperature__gpu=56, utilization__gpu=2)])
         c.tick()
         self.assertEqual(warns(s), [])
 

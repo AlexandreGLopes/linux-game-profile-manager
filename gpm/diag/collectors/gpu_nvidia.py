@@ -93,11 +93,17 @@ class GpuNvidiaCollector(Collector):
             self.max_sclk = max(self.max_sclk, sclk)
         if busy is not None and busy >= 90 and sclk and self.max_sclk and sclk < 0.6 * self.max_sclk:
             self.warn("clock", f"clock caindo com GPU ocupada: {sclk} MHz (pico {self.max_sclk}) a {busy}%{why}")
-        if set(reasons) & nvidia.POWER_REASONS:
+        # Em notebooks o driver marca SwPowerCap/SwThermalSlowdown mesmo em repouso (P3/P8, poucos watts):
+        # só são limitação de verdade com a GPU trabalhando.
+        working = busy is not None and busy >= 50
+        if working and set(reasons) & nvidia.POWER_REASONS:
             self.warn("powercap", f"GPU limitada por potência{why}", {"kind": "powercap"}, cooldown=30)
-        if set(reasons) & nvidia.THERMAL_REASONS or (temp is not None and temp > self.th.nvidia_temp_c):
-            self.warn("temp", f"GPU quente: {temp:.0f}°C{why}" if temp is not None else f"GPU limitada por temperatura{why}",
-                      {"kind": "temp"})
+        hot = temp is not None and temp > self.th.nvidia_temp_c
+        if hot:
+            self.warn("temp", f"GPU quente: {temp:.0f}°C{why}", {"kind": "temp"})
+        elif working and set(reasons) & nvidia.THERMAL_REASONS:
+            at = f" a {temp:.0f}°C" if temp is not None else ""
+            self.warn("temp", f"GPU limitada por temperatura{at}{why}", {"kind": "temp"})
         used, total = vals["vram_used_mb"], vals["vram_total_mb"]
         if total and used and 100 * used / total > self.th.vram_pct:
             self.warn("vram", f"VRAM > {self.th.vram_pct:.0f}%: {used}/{total} MB")

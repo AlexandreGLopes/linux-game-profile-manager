@@ -9,7 +9,13 @@ from .base import Collector
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 WINE_NOISE = {"services.exe", "winedevice.exe", "explorer.exe", "plugplay.exe", "svchost.exe", "rpcss.exe",
               "conhost.exe", "start.exe", "tabtip.exe", "wineserver", "reaper", "steam.exe", "winedbg.exe",
-              "crashhandler.exe", "steamwebhelper.exe", "pressure-vessel"}
+              "crashhandler.exe", "steamwebhelper.exe", "pressure-vessel", "xalia.exe", "iexplore.exe",
+              "rundll32.exe", "wineboot.exe", "unitycrashhandler64.exe"}
+# lançadores do runtime da Steam: têm o .exe na linha de comando, mas não são o jogo
+LAUNCHERS = {"srt-bwrap", "bwrap", "pressure-vessel-wrap", "pv-adverb", "proton", "python3", "steam-launch-wr",
+             "reaper", "sh", "bash", "gamemoderun", "mangohud", "gamescope"}
+# processos auxiliares que o próprio Diagnóstico lança
+OWN_HELPERS = {"nvidia-smi"}
 SELF_PID = os.getpid()
 
 
@@ -52,6 +58,19 @@ def proc_env_has(pid, key, proc="/proc"):
     return key.encode() + b"=" in data
 
 
+def game_display_name(pid, proc="/proc"):
+    """Nome do .exe da linha de comando (ex.: LOTF2.exe); o comm costuma ser o nome da thread (GameThread)."""
+    try:
+        cmd = Path(f"{proc}/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+    except OSError:
+        cmd = ""
+    exe = [t for t in cmd.replace("\\", "/").split() if t.lower().endswith(".exe")]
+    if exe:
+        return exe[0].rsplit("/", 1)[-1]
+    st = parse_stat(read(f"{proc}/{pid}/stat")) or {}
+    return st.get("comm", "?")
+
+
 def find_game_pids(proc="/proc"):
     """-> (pid_preferido_ou_None, {pids da árvore do jogo}). Procura STEAM_COMPAT_APP_ID no environ."""
     tree, best, best_score = set(), None, -1
@@ -68,7 +87,9 @@ def find_game_pids(proc="/proc"):
             cmd = ""
         exe = [t for t in cmd.replace("\\", "/").split() if t.lower().endswith(".exe")]
         name = st["comm"].lower()
-        if name in WINE_NOISE or not (exe or name.endswith(".exe")):
+        if name in WINE_NOISE or name in LAUNCHERS or not (exe or name.endswith(".exe")):
+            continue
+        if exe and exe[0].rsplit("/", 1)[-1].lower() in WINE_NOISE:
             continue
         score = st["utime"] + st["stime"]
         if score >= best_score:
@@ -90,11 +111,13 @@ class GameDetector(Collector):
         if pid != self.session.game_pid:
             self.session.game_pid = pid
             if pid:
-                st = parse_stat(read(f"/proc/{pid}/stat")) or {}
-                self.session.game_name = st.get("comm", "?")
+                self.session.game_name = game_display_name(pid)
                 self.info(f"jogo detectado: {self.session.game_name} (pid {pid})", {"pid": pid})
             else:
                 self.session.game_name = None
+        if pid and self.session.game_name:
+            # tempo de detecção por nome: o resumo mostra o principal, não o último
+            self.session.game_seen[self.session.game_name] += self.interval
 
 
 class GameProcessCollector(Collector):
@@ -104,15 +127,20 @@ class GameProcessCollector(Collector):
         self.interval = self.th.game_interval
         self.prev = None
 
+    def _lost(self):
+        self.prev = None
+        self.session.clear_latest(self.src)  # sem jogo: não repetir valores velhos no CSV
+
     def tick(self):
         pid = self.session.game_pid
         if not pid:
-            self.prev = None
+            if self.prev is not None:
+                self._lost()
             return
         now = time.monotonic()
         st = parse_stat(read(f"/proc/{pid}/stat"))
         if not st:
-            self.prev = None
+            self._lost()
             return
         status = read(f"/proc/{pid}/status")
         kv = {}
@@ -128,10 +156,10 @@ class GameProcessCollector(Collector):
         values = {"threads": st["threads"], "majflt": st["majflt"], "io_read_bytes": io.get("read_bytes", 0),
                   "rss_mb": int(kv.get("VmRSS", "0 kB").split()[0]) // 1024,
                   "nonvol_ctxt": int(kv.get("nonvoluntary_ctxt_switches", "0") or 0)}
-        if self.prev:
+        if self.prev and self.prev[2] == pid:
             dt = max(now - self.prev[0], 1e-3)
             values["cpu_pct"] = round(100 * (ticks - self.prev[1]) / CLK_TCK / dt, 1)
-        self.prev = (now, ticks)
+        self.prev = (now, ticks, pid)
         self.sample(values)
 
 
@@ -157,6 +185,8 @@ class ExternalProcessCollector(Collector):
             if not parsed:
                 continue
             comm, ticks = parsed
+            if comm in OWN_HELPERS:
+                continue
             cur[pid] = ticks
             prev = self.prev.get(pid)
             if prev is not None and ticks != prev and pid != SELF_PID and pid not in game:

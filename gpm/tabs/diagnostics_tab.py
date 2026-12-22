@@ -56,6 +56,8 @@ class DiagnosticsTab:
         self.proc_combo = Gtk.ComboBoxText()
         self.proc_combo.append("auto", "auto (aguardando jogo)")
         self.proc_combo.set_active(0)
+        self._updating_combo = False
+        self._auto_label = None
         self.proc_combo.connect("changed", self.on_proc_changed)
         row.pack_start(self.proc_combo, False, False, 0)
         row.pack_start(Gtk.Label(label="Filtro:"), False, False, 6)
@@ -124,6 +126,7 @@ class DiagnosticsTab:
         self.session = Session(context=self.context(), thresholds=self.thresholds)
         self.view_events.clear()
         self.stutters = 0
+        self._auto_label = None
         self.rerender()
         self.session.start()
         self.on_monitors_changed(self.context().get("get_monitors", lambda: [])())
@@ -173,10 +176,13 @@ class DiagnosticsTab:
     def on_proc_changed(self, combo):
         if not self.session:
             return
+        if self._updating_combo:
+            return  # troca do rótulo "auto: ..." feita pelo _tick, não pelo usuário
         pid = combo.get_active_id()
+        was_override = self.session.game_override is not None
         self.session.game_override = int(pid) if pid and pid.isdigit() else None
-        if self.session.game_override is None:
-            self.session.game_pid = None
+        if self.session.game_override is None and was_override:
+            self.session.game_pid = None  # volta ao automático: o detector reavalia
 
     def on_monitors_changed(self, monitors):
         """Chamado pela aba Monitores (thread GTK). Atualiza o rótulo e alimenta o coletor j2."""
@@ -257,10 +263,16 @@ class DiagnosticsTab:
         self.counter.set_text(f"Sessão: {fmt_duration(end - s.started)} · Stutters: {self.stutters}")
         if s.running:
             # lista de processos candidatos (a cada tick, barato)
-            if s.game_pid and self.proc_combo.get_active_id() == "auto":
-                self.proc_combo.remove(0)
-                self.proc_combo.insert(0, "auto", f"auto: {s.game_name} (pid {s.game_pid})")
-                self.proc_combo.set_active(0)
+            label = f"auto: {s.game_name} (pid {s.game_pid})"
+            if s.game_pid and self.proc_combo.get_active_id() == "auto" and label != self._auto_label:
+                self._auto_label = label
+                self._updating_combo = True
+                try:
+                    self.proc_combo.remove(0)
+                    self.proc_combo.insert(0, "auto", label)
+                    self.proc_combo.set_active(0)
+                finally:
+                    self._updating_combo = False
             if time.monotonic() - self._last_gpu_line >= 5 and self.filter_combo.get_active_id() in ("all", "gpu"):
                 self._last_gpu_line = time.monotonic()
                 g = s.latest.get("gpu", {})

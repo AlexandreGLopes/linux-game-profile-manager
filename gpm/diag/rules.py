@@ -1,6 +1,10 @@
 """Heurísticas -> recomendações em português (puro, testável)."""
 from collections import Counter
 
+# processos da sessão gráfica: não faz sentido recomendar "feche o Xorg"
+SYSTEM_PROCS = {"Xorg", "Xwayland", "gnome-shell", "kwin_x11", "kwin_wayland", "plasmashell", "pipewire",
+                "pipewire-pulse", "wireplumber", "pulseaudio", "systemd", "kworker", "irq", "nvidia-smi"}
+
 
 def top_cause(stutter_events):
     c = Counter(e["data"]["causes"][0]["cause"] for e in stutter_events if e.get("data", {}).get("causes"))
@@ -45,8 +49,9 @@ def build_recommendations(events, snapshot=None, profile=None):
     ext = Counter()
     for e in warns:
         if e["src"] == "proc" and "fora do jogo" in e["msg"]:
-            for name, _pct in e["data"].get("top", [])[:2]:
-                ext[name] += 1
+            for name, pct in e["data"].get("top", [])[:2]:
+                if name not in SYSTEM_PROCS and pct >= 10:
+                    ext[name] += 1
     if ext:
         top = ", ".join(n for n, _c in ext.most_common(3))
         recs.append({"title": f"Processos externos consumindo CPU ({top})",

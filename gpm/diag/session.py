@@ -6,7 +6,7 @@ import queue
 import threading
 import time
 import zipfile
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime
 from pathlib import Path
 
@@ -42,6 +42,7 @@ class Session:
         self.game_name = None
         self.game_tree = set()
         self.game_override = None
+        self.game_seen = Counter()  # nome do jogo -> segundos detectado
         self.started = None
         self.started_mono = None
         self.ended = None
@@ -75,6 +76,14 @@ class Session:
         with self._lock:
             self.rings.setdefault(src, deque(maxlen=RING)).append((now, dict(values)))
             self.latest.setdefault(src, {}).update(values)
+
+    def clear_latest(self, src):
+        with self._lock:
+            self.latest.pop(src, None)
+
+    def main_game_name(self):
+        """Nome detectado por mais tempo (o último pode ser um processo auxiliar no fechamento do jogo)."""
+        return self.game_seen.most_common(1)[0][0] if self.game_seen else self.game_name
 
     def mark(self, text=""):
         return self.emit("user", "mark", text or "marcador")
@@ -133,6 +142,8 @@ class Session:
             t.join(timeout=1.5)
         try:
             self.snapshot_end = take_snapshot(self.context, rebar=False)
+            if self.snapshot_start and "rebar" in self.snapshot_start:
+                self.snapshot_end["rebar"] = self.snapshot_start["rebar"]  # não muda com o PC ligado
             (self.dir / "snapshot_end.json").write_text(json.dumps(self.snapshot_end, indent=2, ensure_ascii=False, default=str))
         except Exception as exc:
             self.emit("snapshot", "warn", f"snapshot final falhou: {exc}")
