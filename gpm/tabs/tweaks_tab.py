@@ -1,0 +1,287 @@
+"""Aba Ajustes: thermald (controle térmico da CPU) e THP, com reversão completa.
+
+Leitura sem root (gpm.tweaks.tweaks_status); toda escrita passa pelo helper root (pkexec) numa thread.
+O padrão é valer até reiniciar; 'Manter após reiniciar' grava de forma permanente.
+"""
+import threading
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk
+
+from .. import state, tweaks
+from ..gpu import helper
+from ..ui.widgets import hbox, info_label, vbox
+
+INTRO = ("Ajustes do sistema que valem na hora, sem reiniciar. Por padrão duram até reiniciar; marque "
+         "'manter após reiniciar' para o sistema reaplicar no boot. 'Restaurar tudo' desfaz tudo o que esta aba mudou.")
+NO_HELPER_TIP = "Rode o install.sh (helper root não instalado)."
+OUTRO_WARN = "O thermald foi alterado fora do app (sem --adaptive). 'Restaurar' remove só o que o app criou."
+THP_TEXT = ("defer: o kernel compacta memória em segundo plano em vez de travar quem pediu memória "
+            "(menos stalls em jogos). Vale na hora.")
+
+MODE_TIPS = {
+    "padrao": "O ExecStart original da unidade (normalmente com --adaptive). No notebook de teste (Lords of the Fallen 2): "
+              "50,8 FPS de gameplay, CPU presa em 2,1 GHz a 76 °C.",
+    "no-adaptive": "Remove o --adaptive do thermald. No notebook de teste, com limite de 60 fps: 58,9 FPS estáveis, "
+                   "CPU a 92 °C.",
+    "custom": "O app gera um thermal-conf.xml próprio: o thermald começa a reduzir a potência da CPU quando o pacote "
+              "passa da temperatura escolhida.",
+    "stopped": "O thermald fica parado e mascarado (nada o reativa por D-Bus no meio do jogo). No notebook de teste: "
+               "69,6 FPS de gameplay, CPU a 3,2 GHz e 92 °C, com PROCHOT o tempo todo.",
+}
+
+DEFAULT_TEMP = 85
+
+
+class TweaksTab:
+    def __init__(self, set_status):
+        self.set_status = set_status
+        self._busy = False
+        self.status = tweaks.tweaks_status()
+        self.widget = Gtk.ScrolledWindow()
+        self.widget.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        box = vbox(10)
+        box.set_border_width(12)
+        self.widget.add(box)
+
+        box.pack_start(info_label(INTRO), False, False, 0)
+        row = hbox(8)
+        self.persist_check = Gtk.CheckButton(label="Manter após reiniciar")
+        self.persist_check.set_tooltip_text("Vale para os botões Aplicar das duas seções: o sistema reaplica o ajuste no boot.")
+        self.restore_all_btn = Gtk.Button(label="Restaurar tudo")
+        self.restore_all_btn.connect("clicked", self.on_restore_all)
+        row.pack_start(self.persist_check, False, False, 0)
+        row.pack_start(self.restore_all_btn, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        self.overall_label = Gtk.Label(xalign=0)
+        self.overall_label.set_line_wrap(True)
+        self.overall_label.set_selectable(True)
+        box.pack_start(self.overall_label, False, False, 0)
+
+        self.thermald_box = vbox(6)
+        self.thermald_box.set_border_width(8)
+        self._build_thermald()
+        box.pack_start(self._expander("thermald (controle térmico da CPU)", self.thermald_box), False, False, 0)
+
+        self.thp_box = vbox(6)
+        self.thp_box.set_border_width(8)
+        self._build_thp()
+        box.pack_start(self._expander("THP (páginas grandes de memória)", self.thp_box), False, False, 0)
+
+        out_title = Gtk.Label(xalign=0)
+        out_title.set_markup("<b>Saída dos comandos / status</b>")
+        box.pack_start(out_title, False, False, 0)
+        self.output = Gtk.TextView()
+        self.output.set_editable(False)
+        self.output.set_cursor_visible(False)
+        self.output.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.output.set_size_request(-1, 120)
+        scroll = Gtk.ScrolledWindow()
+        scroll.add(self.output)
+        box.pack_start(scroll, True, True, 0)
+
+        self.widget.connect("map", lambda *_: self.refresh())
+        self.refresh()
+
+    @staticmethod
+    def _expander(title, child):
+        exp = Gtk.Expander()
+        lbl = Gtk.Label()
+        lbl.set_markup(f'<span weight="bold" size="large">{title}</span>')
+        exp.set_label_widget(lbl)
+        exp.add(child)
+        exp.set_expanded(True)
+        return exp
+
+    def set_output(self, text):
+        self.output.get_buffer().set_text(text)
+
+    # ------------------------------------------------------------ construção
+    def _build_thermald(self):
+        self.thermald_installed = self.status["thermald"]["installed"]
+        if not self.thermald_installed:
+            self.thermald_box.pack_start(info_label("thermald não instalado."), False, False, 0)
+            return
+        self.thermald_state = Gtk.Label(xalign=0)
+        self.thermald_state.set_line_wrap(True)
+        self.thermald_state.set_selectable(True)
+        self.thermald_warn = Gtk.Label(xalign=0)
+        self.thermald_warn.set_line_wrap(True)
+        self.thermald_warn.set_markup(f'<span foreground="#b36b00">{OUTRO_WARN}</span>')
+        self.thermald_warn.set_no_show_all(True)
+        self.thermald_box.pack_start(self.thermald_state, False, False, 0)
+        self.thermald_box.pack_start(self.thermald_warn, False, False, 0)
+
+        self.radios = {}
+        group = None
+        labels = (("padrao", "Padrão do sistema"),
+                  ("no-adaptive", "Sem --adaptive (ignora as tabelas térmicas da BIOS)"),
+                  ("custom", None),
+                  ("stopped", "Parado (sem controle do thermald; a CPU se protege sozinha perto de 100 °C)"))
+        for key, text in labels:
+            radio = Gtk.RadioButton.new_with_label_from_widget(group, text or "")
+            group = group or radio
+            radio.set_tooltip_text(MODE_TIPS[key])
+            self.radios[key] = radio
+            if key == "custom":   # rótulo com o SpinButton dentro
+                line = hbox(4)
+                line.pack_start(radio, False, False, 0)
+                radio.set_label("Meio-termo: segurar a CPU a partir de")
+                self.temp_spin = Gtk.SpinButton.new_with_range(60, 95, 1)
+                self.temp_spin.set_value(DEFAULT_TEMP)
+                self.temp_spin.set_tooltip_text(MODE_TIPS["custom"])
+                line.pack_start(self.temp_spin, False, False, 0)
+                line.pack_start(Gtk.Label(label="°C"), False, False, 0)
+                self.thermald_box.pack_start(line, False, False, 0)
+            else:
+                self.thermald_box.pack_start(radio, False, False, 0)
+        self.thermald_apply = Gtk.Button(label="Aplicar")
+        self.thermald_apply.connect("clicked", self.on_thermald_apply)
+        row = hbox(8)
+        row.pack_start(self.thermald_apply, False, False, 0)
+        self.thermald_box.pack_start(row, False, False, 0)
+
+    def _build_thp(self):
+        self.thp_state = Gtk.Label(xalign=0)
+        self.thp_state.set_selectable(True)
+        self.thp_box.pack_start(self.thp_state, False, False, 0)
+        grid = Gtk.Grid(column_spacing=10, row_spacing=6)
+        self.enabled_combo, self.defrag_combo = Gtk.ComboBoxText(), Gtk.ComboBoxText()
+        for combo, values in ((self.enabled_combo, tweaks.THP_ENABLED), (self.defrag_combo, tweaks.THP_DEFRAG)):
+            for v in values:
+                combo.append(v, v)
+        grid.attach(Gtk.Label(label="enabled:", xalign=0), 0, 0, 1, 1)
+        grid.attach(self.enabled_combo, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label="defrag:", xalign=0), 0, 1, 1, 1)
+        grid.attach(self.defrag_combo, 1, 1, 1, 1)
+        self.thp_box.pack_start(grid, False, False, 0)
+        self.thp_apply = Gtk.Button(label="Aplicar")
+        self.thp_apply.connect("clicked", self.on_thp_apply)
+        self.thp_restore = Gtk.Button(label="Restaurar THP")
+        self.thp_restore.connect("clicked", self.on_thp_restore)
+        row = hbox(8)
+        row.pack_start(self.thp_apply, False, False, 0)
+        row.pack_start(self.thp_restore, False, False, 0)
+        self.thp_box.pack_start(row, False, False, 0)
+        self.thp_box.pack_start(info_label(THP_TEXT), False, False, 0)
+
+    # ------------------------------------------------------------ estado
+    def refresh(self):
+        """Relê o estado (sem root) e atualiza a aba inteira: rádios e combos mostram o valor ATUAL."""
+        self.status = tweaks.tweaks_status()
+        st = self.status
+        items = tweaks.active_summary(st)
+        self.overall_label.set_text("Ajustes ativos: " + "; ".join(items) if items else "Nenhum ajuste ativo")
+        th = st["thermald"]
+        if self.thermald_installed and th["installed"]:
+            mode = th["mode"]
+            where = {"run": " · até reiniciar", "etc": " · permanente"}.get(th["persist"], "")
+            self.thermald_state.set_text(
+                f"Modo atual: {tweaks.MODE_LABELS.get(mode, mode)}"
+                + (f" ({th['custom_temp_c']} °C)" if mode == "custom" and th["custom_temp_c"] else "")
+                + f" · {'ativo' if th['active'] else 'parado'}{where}")
+            self.radios[mode if mode in self.radios else "padrao"].set_active(True)
+            if mode == "custom" and th["custom_temp_c"]:
+                self.temp_spin.set_value(th["custom_temp_c"])
+            self.thermald_warn.set_visible(mode == "outro")
+        thp = st["thp"]
+        self.thp_state.set_text(f"enabled={thp['enabled']} · defrag={thp['defrag']} · "
+                                + ("permanente" if thp["persist"] else "até reiniciar"))
+        self.enabled_combo.set_active_id(thp["enabled"])
+        self.defrag_combo.set_active_id(thp["defrag"])
+        self._update_buttons()
+
+    def _update_buttons(self):
+        ok = helper.helper_available()
+        sens = ok and not self._busy
+        has_orig = tweaks.thp_original(state.load()) is not None
+        buttons = [self.restore_all_btn, self.thp_apply, self.thp_restore]
+        if self.thermald_installed:
+            buttons.append(self.thermald_apply)
+        for b in buttons:
+            b.set_sensitive(sens)
+            b.set_tooltip_text(None if ok else NO_HELPER_TIP)
+        if ok and not has_orig:
+            self.thp_restore.set_sensitive(False)
+            self.thp_restore.set_tooltip_text("Sem valor original salvo: nada para restaurar.")
+        elif ok:
+            self.thp_restore.set_tooltip_text("Volta o THP aos valores que estavam antes da primeira mudança feita por aqui.")
+
+    # ------------------------------------------------------------ ações (helper root, em thread)
+    def _run(self, label, fn, ok_msg, after=None):
+        self._busy = True
+        self._update_buttons()
+
+        def work():
+            ok, msg = fn()
+            GLib.idle_add(self._done, label, ok, msg, ok_msg, after)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _done(self, label, ok, msg, ok_msg, after):
+        self._busy = False
+        if ok:
+            if after:
+                after()
+            self.set_status(ok_msg)
+            self.set_output(f"$ gpm-helper {label}\n{ok_msg}")
+        else:
+            self.set_status(f"Ajustes: {msg}")
+            self.set_output(f"$ gpm-helper {label}\nErro: {msg}")
+        self.refresh()
+        return False
+
+    def _persist(self):
+        return "etc" if self.persist_check.get_active() else "run"
+
+    def _selected_mode(self):
+        return next(k for k, r in self.radios.items() if r.get_active())
+
+    def on_thermald_apply(self, *_):
+        mode, persist = self._selected_mode(), self._persist()
+        when = "permanente" if persist == "etc" else "até reiniciar"
+        if mode == "padrao":
+            self._run("thermald-restore", tweaks.thermald_restore, "thermald restaurado ao padrão do sistema.")
+            return
+        temp = int(self.temp_spin.get_value()) if mode == "custom" else None
+        label = f"thermald-mode {mode} {persist}" + (f" {temp}" if temp is not None else "")
+        text = {"no-adaptive": "thermald sem --adaptive", "stopped": "thermald parado",
+                "custom": f"thermald segurando a CPU a partir de {temp} °C"}[mode]
+        self._run(label, lambda: tweaks.thermald_mode(mode, persist, temp), f"{text} ({when}).")
+
+    def on_thp_apply(self, *_):
+        enabled, defrag = self.enabled_combo.get_active_id(), self.defrag_combo.get_active_id()
+        if not enabled or not defrag:
+            return
+        persist = self._persist()
+        st = state.load()
+        tweaks.remember_thp_original(st, tweaks.tweaks_status()["thp"])
+        state.save(st)
+        when = "permanente" if persist == "etc" else "até reiniciar"
+        self._run(f"thp-set {enabled} {defrag} {persist}", lambda: tweaks.thp_set(enabled, defrag, persist),
+                  f"THP: enabled={enabled}, defrag={defrag} ({when}).")
+
+    def _forget_thp(self):
+        st = state.load()
+        tweaks.forget_thp_original(st)
+        state.save(st)
+
+    def on_thp_restore(self, *_):
+        orig = tweaks.thp_original(state.load())
+        if orig is None:
+            return
+        self._run(f"thp-restore {orig[0]} {orig[1]}", lambda: tweaks.thp_restore(*orig),
+                  f"THP restaurado: enabled={orig[0]}, defrag={orig[1]}.", after=self._forget_thp)
+
+    def on_restore_all(self, *_):
+        orig = tweaks.thp_original(state.load())
+        note = ""
+        if orig is None:
+            thp = tweaks.tweaks_status()["thp"]
+            orig = (thp["enabled"], thp["defrag"])
+            note = " Sem THP original salvo: mantive os valores atuais do THP."
+        if orig[0] not in tweaks.THP_ENABLED or orig[1] not in tweaks.THP_DEFRAG:
+            self.set_status("Ajustes: não consegui ler o estado do THP.")
+            return
+        self._run(f"tweaks-restore-all {orig[0]} {orig[1]}", lambda: tweaks.restore_all(*orig),
+                  "Tudo restaurado." + note, after=self._forget_thp)

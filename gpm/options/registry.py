@@ -538,6 +538,13 @@ _add(key="gamemode", label="GameMode", section="system", kind="flag", default=Tr
      tooltip="Usa o Feral GameMode para colocar o sistema em perfil de maior desempenho enquanto o jogo roda.",
      emit=_flag("gamemoderun"), emit_to="wrapper")
 
+flag("steam_overlay_off", "Desativar overlay da Steam (DISABLE_VK_LAYER_VALVE_steam_overlay_1=1)", "system",
+     "DISABLE_VK_LAYER_VALVE_steam_overlay_1=1",
+     "Desliga a camada Vulkan do overlay da Steam só neste jogo (jogos via Proton/DXVK/VKD3D e Vulkan nativo). "
+     "O overlay é uma das fontes de uso de CPU do steamwebhelper durante o jogo. "
+     "Perde-se o Shift+Tab da Steam; as conquistas continuam.",
+     default=False)
+
 _add(key="gamescope", label="Usar gamescope", section="gamescope", kind="flag", risk="experimental",
      tooltip=("Roda o jogo dentro do gamescope (compositor de jogos da Valve). Sem isso marcado, nenhuma opção "
               "desta seção entra no comando. Só habilita se o binário existir (veja a aba Ferramentas). "

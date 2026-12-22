@@ -9,13 +9,21 @@ Uso:
   gpm-helper nvidia-reset-clocks <idx>                              # nvidia-smi -i idx -rgc
   gpm-helper nvidia-power-limit <idx> <watts>                       # nvidia-smi -i idx -pl watts
   gpm-helper nvidia-restore <idx> [<watts>]                         # -rgc e, se houver watts, -pl (uma execução)
+  gpm-helper thermald-mode <no-adaptive|stopped|custom> <run|etc> [<temp_c>]   # temp_c (60-95) só com custom
+  gpm-helper thermald-restore                                       # desfaz o que o app criou para o thermald
+  gpm-helper thp-set <enabled|-> <defrag|-> <run|etc>               # THP na hora; etc também persiste no boot
+  gpm-helper thp-restore <enabled> <defrag>                         # valores originais + remove a persistência
+  gpm-helper tweaks-restore-all <enabled> <defrag>                  # thermald-restore e thp-restore numa execução
 
 Allowlist rígida: qualquer outra coisa sai com código 2. Sem shell, sem interpolação.
+O cliente nunca passa conteúdo de arquivo, caminho nem trecho de linha de comando: só tokens de listas fixas e
+inteiros validados. Os arquivos (drop-in do systemd, thermal-conf.xml, tmpfiles.d) são gerados aqui, em caminhos fixos.
 Códigos: 0 ok, 2 argumento inválido, 3 card inválido/não-AMD ou driver NVIDIA não carregado,
 4 falha ao escrever/executar (inclui nvidia-smi ausente; a mensagem do nvidia-smi é repassada).
 """
 import os
 import re
+import shlex
 import subprocess
 import sys
 
@@ -24,6 +32,18 @@ MODULES_CONF = "/etc/modules-load.d/ntsync.conf"
 MODPROBE = "/usr/sbin/modprobe"
 NVIDIA_SMI_PATHS = ("/usr/bin/nvidia-smi", "/usr/sbin/nvidia-smi")
 PROC_NVIDIA = "/proc/driver/nvidia/version"
+SYSTEMCTL_PATHS = ("/usr/bin/systemctl", "/bin/systemctl")
+DROPIN = {"run": "/run/systemd/system/thermald.service.d/zz-gpm-tweak.conf",
+          "etc": "/etc/systemd/system/thermald.service.d/zz-gpm-tweak.conf"}
+THERMAL_CONF = {"run": "/run/gpm/thermal-conf.xml", "etc": "/etc/gpm/thermal-conf.xml"}
+THERMALD_UNITS = ("/usr/lib/systemd/system/thermald.service", "/lib/systemd/system/thermald.service")
+THP = "/sys/kernel/mm/transparent_hugepage"
+TMPFILES = "/etc/tmpfiles.d/gpm-thp.conf"
+
+PERSIST = ("run", "etc")
+THERMALD_MODES = ("no-adaptive", "stopped", "custom")
+THP_ENABLED = ("always", "madvise", "never")
+THP_DEFRAG = ("always", "defer", "defer+madvise", "madvise", "never")
 
 LEVELS = {"auto", "low", "high", "manual", "profile_standard", "profile_min_sclk",
           "profile_min_mclk", "profile_peak"}
@@ -169,6 +189,344 @@ def cmd_nvidia(cmd, args, smi_paths=NVIDIA_SMI_PATHS, proc=PROC_NVIDIA, run=subp
     return 0
 
 
+# ---------------------------------------------------------------- thermald e THP
+def original_execstart(unit_text):
+    """Tokens do último ExecStart= não vazio da unidade original, ou None se não for o thermald."""
+    value = None
+    for line in unit_text.splitlines():
+        m = re.match(r"\s*ExecStart=(.*)$", line)
+        if m and m.group(1).strip():
+            value = m.group(1).strip()
+    if value is None:
+        return None
+    try:
+        tokens = shlex.split(value)
+    except ValueError:
+        return None
+    if not tokens or not tokens[0].endswith("/thermald"):
+        return None
+    return tokens
+
+
+def execstart_for(mode, base_tokens, conf_path=None):
+    """ExecStart do modo: sem --adaptive e sem --config-file antigo; custom acrescenta o --config-file do app."""
+    if mode not in ("no-adaptive", "custom"):
+        raise ValueError("modo sem ExecStart próprio")
+    out, skip = [], False
+    for tok in base_tokens:
+        if skip:
+            skip = False
+            continue
+        if tok == "--adaptive" or tok.startswith("--config-file="):
+            continue
+        if tok == "--config-file":
+            skip = True
+            continue
+        out.append(tok)
+    if mode == "custom":
+        if not conf_path:
+            raise ValueError("custom exige o caminho do thermal-conf.xml")
+        out.append(f"--config-file={conf_path}")
+    return out
+
+
+def dropin_text(tokens):
+    return ("# Criado pelo Game Profile Manager. 'Restaurar' na aba Ajustes remove este arquivo.\n"
+            "[Service]\nExecStart=\nExecStart=" + " ".join(shlex.quote(t) for t in tokens) + "\n")
+
+
+def thermal_conf_xml(temp_c):
+    return f"""<?xml version="1.0"?>
+<!-- Criado pelo Game Profile Manager (aba Ajustes). -->
+<ThermalConfiguration>
+  <Platform>
+    <Name>Game Profile Manager</Name>
+    <ProductName>*</ProductName>
+    <Preference>PERFORMANCE</Preference>
+    <ThermalZones>
+      <ThermalZone>
+        <Type>cpu</Type>
+        <TripPoints>
+          <TripPoint>
+            <SensorType>x86_pkg_temp</SensorType>
+            <Temperature>{int(temp_c) * 1000}</Temperature>
+            <type>passive</type>
+            <ControlType>SEQUENTIAL</ControlType>
+            <CoolingDevice>
+              <index>1</index>
+              <type>rapl_controller</type>
+              <influence>100</influence>
+              <SamplingPeriod>5</SamplingPeriod>
+            </CoolingDevice>
+            <CoolingDevice>
+              <index>2</index>
+              <type>intel_pstate</type>
+              <influence>50</influence>
+              <SamplingPeriod>5</SamplingPeriod>
+            </CoolingDevice>
+          </TripPoint>
+        </TripPoints>
+      </ThermalZone>
+    </ThermalZones>
+  </Platform>
+</ThermalConfiguration>
+"""
+
+
+def tmpfiles_text(enabled, defrag, thp=THP):
+    lines = ["# Criado pelo Game Profile Manager (aba Ajustes). 'Restaurar' remove este arquivo."]
+    for name, value in (("enabled", enabled), ("defrag", defrag)):
+        if value != "-":
+            lines.append(f"w {thp}/{name} - - - - {value}")
+    return "\n".join(lines) + "\n"
+
+
+def validate_thermald_mode(args):
+    """Retorna (modo, persist, temp_c|None) ou levanta ValueError."""
+    if len(args) not in (2, 3):
+        raise ValueError("uso: thermald-mode <no-adaptive|stopped|custom> <run|etc> [<temp_c>]")
+    mode, persist = args[0], args[1]
+    if mode not in THERMALD_MODES:
+        raise ValueError(f"modo inválido: {mode}")
+    if persist not in PERSIST:
+        raise ValueError("use run|etc")
+    if mode == "custom":
+        if len(args) != 3:
+            raise ValueError("custom exige a temperatura")
+        return mode, persist, _int_arg(args[2], 60, 95, "temperatura (°C)")
+    if len(args) == 3:
+        raise ValueError("a temperatura só vale com custom")
+    return mode, persist, None
+
+
+def validate_thp_set(args):
+    """Retorna (enabled, defrag, persist) ou levanta ValueError. '-' = não mudar (um dos dois pelo menos)."""
+    if len(args) != 3:
+        raise ValueError("uso: thp-set <enabled|-> <defrag|-> <run|etc>")
+    enabled, defrag, persist = args
+    if enabled != "-" and enabled not in THP_ENABLED:
+        raise ValueError(f"valor inválido para enabled: {enabled}")
+    if defrag != "-" and defrag not in THP_DEFRAG:
+        raise ValueError(f"valor inválido para defrag: {defrag}")
+    if enabled == "-" and defrag == "-":
+        raise ValueError("nada a mudar")
+    if persist not in PERSIST:
+        raise ValueError("use run|etc")
+    return enabled, defrag, persist
+
+
+def validate_thp_values(args):
+    """Retorna (enabled, defrag) ou levanta ValueError (sem '-')."""
+    if len(args) != 2:
+        raise ValueError("uso: <comando> <enabled> <defrag>")
+    if args[0] not in THP_ENABLED:
+        raise ValueError(f"valor inválido para enabled: {args[0]}")
+    if args[1] not in THP_DEFRAG:
+        raise ValueError(f"valor inválido para defrag: {args[1]}")
+    return args[0], args[1]
+
+
+def _systemctl_path(paths=SYSTEMCTL_PATHS):
+    return next((p for p in paths if os.access(p, os.X_OK)), None)
+
+
+def _systemctl(systemctl, run, *args):
+    """Roda o systemctl (lista de argumentos, sem shell). Retorna (returncode, saída). Nunca levanta."""
+    try:
+        res = run([systemctl, *args], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, f"falha ao executar o systemctl: {exc}"
+    return res.returncode, (res.stderr.strip() or res.stdout.strip())
+
+
+def _remove(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def _rmdir_if_empty(path):
+    try:
+        os.rmdir(path)
+    except OSError:
+        pass
+
+
+def _write_file(path, text, dir_mode=0o755):
+    os.makedirs(os.path.dirname(path), mode=dir_mode, exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write(text)
+    os.chmod(path, 0o644)
+
+
+def _clean_thermald_files(dropin, thermal_conf):
+    for key in PERSIST:
+        _remove(dropin[key])
+        _remove(thermal_conf[key])
+
+
+def _thermald_mode(mode, persist, temp_c, systemctl, dropin, thermal_conf, units, run):
+    """Retorna (código, mensagem)."""
+    sc = lambda *a: _systemctl(systemctl, run, *a)   # noqa: E731
+    try:
+        _clean_thermald_files(dropin, thermal_conf)
+    except OSError as exc:
+        return 4, f"falha ao limpar o estado anterior: {exc}"
+    # limpeza do estado anterior: erros ignorados (pode não haver nada para limpar)
+    sc("unmask", "--runtime", "thermald")
+    sc("unmask", "thermald")
+    if mode == "stopped":
+        if persist == "run":
+            rc, msg = sc("mask", "--runtime", "thermald")
+        else:
+            rc, msg = sc("mask", "thermald")
+        if rc != 0:
+            return 4, msg or "systemctl mask falhou"
+        rc, msg = sc("stop", "thermald")
+        return (0, "") if rc == 0 else (4, msg or "systemctl stop falhou")
+    unit_text = None
+    for u in units:
+        try:
+            with open(u, encoding="utf-8", errors="replace") as fh:
+                unit_text = fh.read()
+            break
+        except OSError:
+            continue
+    base = original_execstart(unit_text) if unit_text is not None else None
+    if base is None:
+        return 4, "unidade do thermald não encontrada ou ExecStart inesperado"
+    try:
+        conf = None
+        if mode == "custom":
+            conf = thermal_conf[persist]
+            _write_file(conf, thermal_conf_xml(temp_c))
+        _write_file(dropin[persist], dropin_text(execstart_for(mode, base, conf)))
+    except OSError as exc:
+        return 4, f"falha ao gravar: {exc}"
+    for args in (("daemon-reload",), ("restart", "thermald")):
+        rc, msg = sc(*args)
+        if rc != 0:
+            return 4, msg or f"systemctl {args[0]} falhou"
+    return 0, ""
+
+
+def _thermald_restore(systemctl, dropin, thermal_conf, run):
+    """Retorna (código, mensagem). Código 0 mesmo sem nada para remover."""
+    sc = lambda *a: _systemctl(systemctl, run, *a)   # noqa: E731
+    errors = []
+    try:
+        _clean_thermald_files(dropin, thermal_conf)
+    except OSError as exc:
+        errors.append(f"falha ao remover arquivos: {exc}")
+    for key in PERSIST:
+        _rmdir_if_empty(os.path.dirname(thermal_conf[key]))
+    for args in (("unmask", "--runtime", "thermald"), ("unmask", "thermald"), ("daemon-reload",)):
+        rc, msg = sc(*args)
+        if rc != 0:
+            errors.append(msg or f"systemctl {args[0]} falhou")
+    # is-enabled sai com código != 0 quando não está enabled; só a saída importa
+    _rc, enabled = sc("is-enabled", "thermald")
+    if enabled.strip() == "enabled":
+        rc, msg = sc("restart", "thermald")
+        if rc != 0:
+            errors.append(msg or "systemctl restart falhou")
+    return (4, "; ".join(errors)) if errors else (0, "")
+
+
+def _write_thp(enabled, defrag, thp):
+    for name, value in (("enabled", enabled), ("defrag", defrag)):
+        if value == "-":
+            continue
+        try:
+            with open(os.path.join(thp, name), "w") as fh:
+                fh.write(value)
+        except OSError as exc:
+            return 4, f"falha ao escrever THP {name}={value}: {exc.strerror or exc}"
+    return 0, ""
+
+
+def _thp_set(enabled, defrag, persist, thp, tmpfiles):
+    rc, msg = _write_thp(enabled, defrag, thp)
+    if rc != 0:
+        return rc, msg
+    try:
+        if persist == "etc":
+            _write_file(tmpfiles, tmpfiles_text(enabled, defrag, thp))
+        else:
+            _remove(tmpfiles)
+    except OSError as exc:
+        return 4, f"falha ao gravar a persistência do THP: {exc}"
+    return 0, ""
+
+
+def _thp_restore(enabled, defrag, thp, tmpfiles):
+    rc, msg = _write_thp(enabled, defrag, thp)
+    try:
+        _remove(tmpfiles)
+    except OSError as exc:
+        rc, msg = 4, "; ".join(m for m in (msg, f"falha ao remover a persistência do THP: {exc}") if m)
+    return rc, msg
+
+
+def _finish(rc, msg):
+    return fail(rc, msg) if rc != 0 else 0
+
+
+def cmd_thermald_mode(args, systemctl=None, dropin=DROPIN, thermal_conf=THERMAL_CONF, units=THERMALD_UNITS,
+                      run=subprocess.run):
+    try:
+        mode, persist, temp_c = validate_thermald_mode(args)
+    except ValueError as exc:
+        return fail(2, str(exc))
+    systemctl = systemctl or _systemctl_path()
+    if not systemctl:
+        return fail(4, "systemctl não encontrado")
+    return _finish(*_thermald_mode(mode, persist, temp_c, systemctl, dropin, thermal_conf, units, run))
+
+
+def cmd_thermald_restore(args, systemctl=None, dropin=DROPIN, thermal_conf=THERMAL_CONF, run=subprocess.run):
+    if args:
+        return fail(2, "uso: thermald-restore")
+    systemctl = systemctl or _systemctl_path()
+    if not systemctl:
+        return fail(4, "systemctl não encontrado")
+    return _finish(*_thermald_restore(systemctl, dropin, thermal_conf, run))
+
+
+def cmd_thp_set(args, thp=THP, tmpfiles=TMPFILES):
+    try:
+        enabled, defrag, persist = validate_thp_set(args)
+    except ValueError as exc:
+        return fail(2, str(exc))
+    return _finish(*_thp_set(enabled, defrag, persist, thp, tmpfiles))
+
+
+def cmd_thp_restore(args, thp=THP, tmpfiles=TMPFILES):
+    try:
+        enabled, defrag = validate_thp_values(args)
+    except ValueError as exc:
+        return fail(2, str(exc))
+    return _finish(*_thp_restore(enabled, defrag, thp, tmpfiles))
+
+
+def cmd_tweaks_restore_all(args, systemctl=None, dropin=DROPIN, thermal_conf=THERMAL_CONF, thp=THP,
+                           tmpfiles=TMPFILES, run=subprocess.run):
+    try:
+        enabled, defrag = validate_thp_values(args)
+    except ValueError as exc:
+        return fail(2, str(exc))
+    systemctl = systemctl or _systemctl_path()
+    if systemctl:
+        rc1, msg1 = _thermald_restore(systemctl, dropin, thermal_conf, run)
+    else:
+        rc1, msg1 = 4, "systemctl não encontrado"
+    rc2, msg2 = _thp_restore(enabled, defrag, thp, tmpfiles)   # continua mesmo se o thermald falhou
+    if rc1 == 0 and rc2 == 0:
+        return 0
+    return fail(4, "; ".join(m for m in (msg1, msg2) if m) or "falha ao restaurar")
+
+
 def main(argv):
     if len(argv) < 2:
         return fail(2, __doc__)
@@ -181,6 +539,16 @@ def main(argv):
         return cmd_ntsync_boot(rest[0])
     if cmd in ("nvidia-lock-clocks", "nvidia-reset-clocks", "nvidia-power-limit", "nvidia-restore"):
         return cmd_nvidia(cmd, rest)
+    if cmd == "thermald-mode":
+        return cmd_thermald_mode(rest)
+    if cmd == "thermald-restore":
+        return cmd_thermald_restore(rest)
+    if cmd == "thp-set":
+        return cmd_thp_set(rest)
+    if cmd == "thp-restore":
+        return cmd_thp_restore(rest)
+    if cmd == "tweaks-restore-all":
+        return cmd_tweaks_restore_all(rest)
     return fail(2, "comando inválido")
 
 

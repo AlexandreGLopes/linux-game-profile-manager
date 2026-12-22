@@ -86,6 +86,20 @@ class NvidiaV21(unittest.TestCase):
         self.assertGreaterEqual(len(res.ignored), 1)
 
 
+class SteamOverlayOff(unittest.TestCase):
+    TOKEN = "DISABLE_VK_LAYER_VALVE_steam_overlay_1=1"
+
+    def test_token_only_when_checked(self):
+        for vendor in ("nvidia", "amd"):
+            data = new_profile_defaults(vendor)
+            self.assertFalse(data["steam_overlay_off"])
+            self.assertNotIn(self.TOKEN, build_command(data, vendor).command)
+            data["steam_overlay_off"] = True
+            cmd = build_command(data, vendor).command
+            self.assertIn(self.TOKEN, cmd)
+            self.assertTrue(cmd.endswith("%command%"))
+
+
 class Migration(unittest.TestCase):
     def test_immediate_and_monitors(self):
         out = migrate_v1_to_v2({"mesa_vk_immediate": True, "primary_monitor": "DP-0", "x_future": 1})

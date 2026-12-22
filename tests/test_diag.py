@@ -283,6 +283,22 @@ class LaunchRulesAndSummaryTest(unittest.TestCase):
                        "DXVK_HUD=fps", "mudou durante a gravação", "pode demorar a gravar"):
             self.assertIn(needle, text)
 
+    def test_summary_active_tweaks_line(self):
+        from gpm.diag import report
+        s = Session(collectors=[])
+        self.assertNotIn("Ajustes ativos", report.build_summary(s))
+        s.snapshot_start = {"tweaks": {"thermald": {"mode": "padrao", "persist": None},
+                                       "thp": {"enabled": "madvise", "defrag": "madvise", "persist": False}}}
+        self.assertNotIn("Ajustes ativos", report.build_summary(s))
+        s.snapshot_start = {"tweaks": {"thermald": {"mode": "no-adaptive", "persist": "run"},
+                                       "thp": {"enabled": "madvise", "defrag": "defer", "persist": True}}}
+        lines = report.build_summary(s).splitlines()
+        i = next(k for k, ln in enumerate(lines) if ln.startswith("- Jogo detectado"))
+        self.assertEqual(lines[i + 1], "- Ajustes ativos: thermald sem --adaptive (até reiniciar); "
+                                       "THP enabled=madvise defrag=defer (permanente)")
+        s.snapshot_start = {"tweaks": None}
+        self.assertNotIn("Ajustes ativos", report.build_summary(s))
+
     def test_summary_without_command_token_and_not_found(self):
         from gpm.diag import report
         s = Session(collectors=[])

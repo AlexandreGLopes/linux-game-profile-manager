@@ -353,6 +353,87 @@ class MachineTab(unittest.TestCase):
         self.assert_no_traceback(env)
 
 
+def fake_status(mode="padrao", persist=None, temp=None, thp=("madvise", "madvise"), thp_persist=False):
+    return {"thermald": {"installed": True, "active": mode != "stopped", "enabled": "enabled", "execstart": "",
+                         "adaptive": mode == "padrao", "mode": mode, "persist": persist, "custom_temp_c": temp},
+            "thp": {"enabled": thp[0], "defrag": thp[1], "persist": thp_persist}}
+
+
+@unittest.skipUnless(HAS_DISPLAY, "sem display")
+class TweaksTabGui(unittest.TestCase):
+    """Aba Ajustes com tweaks_status e helper simulados: nada toca o sistema."""
+
+    def build(self, status):
+        env = Env(self)
+        self.status = status
+        self.helper_calls = []
+
+        def helper(args):
+            self.helper_calls.append(list(args))
+            return True, ""
+        env.stack.enter_context(mock.patch("gpm.tweaks.tweaks_status", side_effect=lambda *a, **k: self.status))
+        env.stack.enter_context(mock.patch("gpm.tabs.tweaks_tab.helper.helper_available", return_value=True))
+        env.stack.enter_context(mock.patch("gpm.gpu.helper.run_helper", side_effect=helper))
+        app = env.build()
+        self.env = env
+        return app.tweaks
+
+    def pump(self, seconds=1.0, until=None):
+        with contextlib.redirect_stderr(self.env.err):
+            return pump(seconds, until)
+
+    def test_radios_follow_current_mode_and_restore_thp_needs_original(self):
+        tab = self.build(fake_status("no-adaptive", "run"))
+        self.assertTrue(tab.radios["no-adaptive"].get_active())
+        self.assertIn("sem --adaptive", tab.thermald_state.get_text())
+        self.assertIn("até reiniciar", tab.overall_label.get_text())
+        self.assertFalse(tab.thermald_warn.get_visible())
+        self.assertFalse(tab.thp_restore.get_sensitive())   # sem original salvo
+        self.status = fake_status("custom", "etc", 80)
+        tab.refresh()
+        self.assertTrue(tab.radios["custom"].get_active())
+        self.assertEqual(tab.temp_spin.get_value(), 80)
+        self.status = fake_status("outro")
+        tab.refresh()
+        self.assertTrue(tab.thermald_warn.get_visible())
+        self.assertNotIn("Traceback", self.env.err.getvalue())
+
+    def test_thp_apply_remembers_original_then_restore(self):
+        import gpm.state as st
+        tab = self.build(fake_status())
+        tab.defrag_combo.set_active_id("defer")
+        tab.persist_check.set_active(True)
+        tab.thp_apply.clicked()
+        self.status = fake_status(thp=("madvise", "defer"), thp_persist=True)   # o que o sistema passa a mostrar
+        self.pump(until=lambda: self.helper_calls)
+        self.assertEqual(self.helper_calls, [["thp-set", "madvise", "defer", "etc"]])
+        self.assertEqual(st.load()["tweaks"]["thp_original"], {"enabled": "madvise", "defrag": "madvise"})
+        self.pump(0.3)
+        self.assertTrue(tab.thp_restore.get_sensitive())
+        self.assertEqual(tab.defrag_combo.get_active_id(), "defer")
+        self.assertIn("permanente", tab.overall_label.get_text())
+        tab.thp_restore.clicked()
+        self.pump(until=lambda: len(self.helper_calls) == 2)
+        self.assertEqual(self.helper_calls[1], ["thp-restore", "madvise", "madvise"])
+        self.pump(0.3)
+        self.assertIsNone(__import__("gpm.tweaks", fromlist=["x"]).thp_original(st.load()))
+        self.assertFalse(tab.thp_restore.get_sensitive())
+
+    def test_apply_thermald_and_restore_all(self):
+        tab = self.build(fake_status())
+        tab.radios["custom"].set_active(True)
+        tab.temp_spin.set_value(78)
+        tab.thermald_apply.clicked()
+        self.pump(until=lambda: self.helper_calls)
+        self.assertEqual(self.helper_calls[0], ["thermald-mode", "custom", "run", "78"])
+        self.pump(0.3)
+        self.assertTrue(tab.radios["padrao"].get_active())   # volta a mostrar o modo atual, não a escolha
+        tab.restore_all_btn.clicked()   # sem THP original: usa os atuais
+        self.pump(until=lambda: len(self.helper_calls) == 2)
+        self.assertEqual(self.helper_calls[1], ["tweaks-restore-all", "madvise", "madvise"])
+        self.assertNotIn("Traceback", self.env.err.getvalue())
+
+
 @unittest.skipUnless(HAS_DISPLAY, "sem display")
 class DiagnosticsSummary(unittest.TestCase):
     """Botão 'Ver resumo' e diálogo da aba Diagnóstico, com sessão falsa e summary.md temporário."""

@@ -8,6 +8,7 @@ from .tabs.monitors_tab import MonitorsTab
 from .tabs.diagnostics_tab import DiagnosticsTab
 from .tabs.steam_tab import SteamTab
 from .tabs.tools_tab import ToolsTab
+from .tabs.tweaks_tab import TweaksTab
 from .tools import deps
 
 POWER_PROFILES = ["balanced", "power-saver", "performance"]
@@ -43,6 +44,8 @@ class App(MachineTabMixin, Gtk.Window):
         )
         self.notebook.append_page(self.steam.widget, Gtk.Label(label="Steam"))
         self.notebook.append_page(machine_tab, Gtk.Label(label="Máquina"))
+        self.tweaks = TweaksTab(set_status=self.status_label.set_text)
+        self.notebook.append_page(self.tweaks.widget, Gtk.Label(label="Ajustes"))
         self.monitors = MonitorsTab(set_status=self.status_label.set_text)
         self.notebook.append_page(self.monitors.widget, Gtk.Label(label="Monitores"))
         self.monitors.listeners.append(lambda _m: self.kernel_panel.refresh())

@@ -12,7 +12,7 @@ from pathlib import Path
 STEAM_ROOTS = ("~/.steam/steam", "~/.local/share/Steam", "~/.var/app/com.valvesoftware.Steam/.local/share/Steam")
 KNOWN_WRAPPERS = {"gamemoderun", "mangohud", "gamescope", "prime-run", "pvkrun", "obs-gamecapture"}
 ENV_PREFIXES = ("PROTON_", "DXVK_", "VKD3D_", "MANGOHUD", "__GL_", "__GLX_", "__NV_", "NV_",
-                "MESA_", "RADV_", "AMD_", "VK_", "ENABLE_", "WINE", "SDL_", "GAMESCOPE")
+                "MESA_", "RADV_", "AMD_", "VK_", "DISABLE_VK_", "ENABLE_", "WINE", "SDL_", "GAMESCOPE")
 ENV_EXACT = {"vblank_mode", "mesa_glthread", "DRI_PRIME", "LD_PRELOAD", "STEAM_COMPAT_APP_ID"}
 SENSITIVE = re.compile(r"TOKEN|SECRET|PASS|AUTH|KEY", re.I)
 ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")

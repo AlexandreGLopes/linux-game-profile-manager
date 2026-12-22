@@ -101,7 +101,7 @@ class RelevantEnvTest(unittest.TestCase):
     def test_privacy_filter(self):
         home = str(Path.home())
         env = {"HOME": home, "USER": "fulano", "SteamUser": "fulano", "STEAM_API_TOKEN": "x", "DXVK_AUTH_KEY": "y",
-               "PROTON_USE_NTSYNC": "1", "WINEPREFIX": f"{home}/pfx", "vblank_mode": "0", "SDL_X": "a" * 1500,
+               "PROTON_USE_NTSYNC": "1", "DISABLE_VK_LAYER_VALVE_steam_overlay_1": "1", "WINEPREFIX": f"{home}/pfx", "vblank_mode": "0", "SDL_X": "a" * 1500,
                "LD_PRELOAD": "/usr/lib/libgamemodeauto.so.0:/opt/x/libMangoHud.so", "PATH": "/usr/bin"}
         out = launch.relevant_env(env)
         for k in ("HOME", "USER", "SteamUser", "STEAM_API_TOKEN", "DXVK_AUTH_KEY", "PATH"):
@@ -110,6 +110,7 @@ class RelevantEnvTest(unittest.TestCase):
         self.assertEqual(out["WINEPREFIX"], "~/pfx")
         self.assertEqual(len(out["SDL_X"]), launch.MAX_VALUE)
         self.assertEqual(out["vblank_mode"], "0")
+        self.assertEqual(out["DISABLE_VK_LAYER_VALVE_steam_overlay_1"], "1")
         self.assertNotIn(home, str(out))
 
     def test_read_process_env_missing_pid(self):

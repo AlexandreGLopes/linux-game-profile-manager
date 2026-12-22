@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from ... import hardware, sysinfo
+from ... import hardware, sysinfo, tweaks
 from ...display import layout as L
 from ...gpu import amd, nvidia
 from .system import read_rapl
@@ -122,6 +122,10 @@ def take_snapshot(ctx=None, rebar=True):
     if card:
         st = amd.read_stats(card)
         snap["amd"] = {"card": card, "level": st["level"], "profile": st["profile"]}
+    try:
+        snap["tweaks"] = tweaks.tweaks_status()
+    except Exception:
+        snap["tweaks"] = None
     snap_nv = nvidia_snapshot(gpus)
     if snap_nv:
         snap["nvidia"] = snap_nv

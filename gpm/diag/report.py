@@ -4,6 +4,7 @@ import statistics
 import time
 from collections import Counter
 
+from .. import tweaks
 from . import frametimes, rules
 
 
@@ -135,6 +136,9 @@ def build_summary(session):
              f"- Jogo detectado: {session.main_game_name() or 'nenhum'}",
              f"- Eventos: {len(events)} (stutter: {levels.get('stutter', 0)}, avisos: {levels.get('warn', 0)}, marcas: {levels.get('mark', 0)})",
              ""]
+    ajustes = tweaks.active_summary((getattr(session, "snapshot_start", None) or {}).get("tweaks"))
+    if ajustes:
+        lines.insert(5, "- Ajustes ativos: " + "; ".join(ajustes))   # logo depois de 'Jogo detectado'
     info = getattr(session, "launch_info", None)
     if info:
         lines += launch_section(info)
