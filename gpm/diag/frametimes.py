@@ -122,6 +122,7 @@ class StutterDetector:
         self._sec_start = None
         self._sec_spike = False
         self.all_frametimes: List[float] = []
+        self.all_times: List[float] = []   # instante (epoch) de cada frame, paralelo a all_frametimes
 
     def _median(self):
         n = len(self._sorted)
@@ -137,6 +138,7 @@ class StutterDetector:
     def feed(self, t, ft):
         """Retorna lista de Stutters concluídos por este frame (normalmente vazia)."""
         self.all_frametimes.append(ft)
+        self.all_times.append(t)
         if self._t0 is None:
             self._t0 = t
         done = []
@@ -188,3 +190,50 @@ class StutterDetector:
 
     def live_stats(self, last_n=3600):
         return compute_stats(self.all_frametimes[-last_n:])
+
+    def window_frametimes(self, since_t):
+        """Frametimes dos frames com t >= since_t (all_times é crescente)."""
+        return self.all_frametimes[bisect.bisect_left(self.all_times, since_t):]
+
+
+def split_phases(times, frametimes_ms, stutter_events, th):
+    """Separa menus/carregamento da gameplay.
+
+    -> {'gameplay_ft': [...], 'excluded_s': float, 'initial_end': epoch|None,
+        'loading_events': [...], 'gameplay_events': [...]}
+    Stutter de carregamento: peak_ms >= th.loading_peak_ms e primeira causa 'io/streaming'.
+    """
+    def is_loading(e):
+        d = e.get("data") or {}
+        causes = d.get("causes") or []
+        return d.get("peak_ms", 0) >= th.loading_peak_ms and bool(causes) and causes[0].get("cause") == "io/streaming"
+
+    loading = [e for e in stutter_events if is_loading(e)]
+    gameplay_events = [e for e in stutter_events if not is_loading(e)]
+    wins = []
+    for e in sorted(loading, key=lambda e: e["t"]):
+        a, b = e["t"] - th.loading_pad_s, e["t"] + th.loading_pad_s
+        if wins and a <= wins[-1][1]:
+            wins[-1][1] = max(wins[-1][1], b)
+        else:
+            wins.append([a, b])
+    initial_end = None
+    if times and wins:
+        limit = times[0] + th.loading_initial_s
+        early = [w for w in wins if w[0] <= limit]
+        if early:
+            initial_end = max(w[1] for w in early)
+            wins = [w for w in wins if w[0] > limit]
+    starts = [w[0] for w in wins]  # janelas já ordenadas e sem sobreposição
+    gameplay, excluded = [], 0.0
+    for t, ft in zip(times, frametimes_ms):
+        if initial_end is not None and t <= initial_end:
+            excluded += ft / 1000.0
+            continue
+        i = bisect.bisect_right(starts, t) - 1
+        if i >= 0 and t <= wins[i][1]:
+            excluded += ft / 1000.0
+            continue
+        gameplay.append(ft)
+    return {"gameplay_ft": gameplay, "excluded_s": excluded, "initial_end": initial_end,
+            "loading_events": loading, "gameplay_events": gameplay_events}

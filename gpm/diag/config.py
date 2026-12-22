@@ -34,3 +34,9 @@ class Thresholds:
     stutter_ignore_s: float = 5.0
     stutter_merge_ms: float = 100.0
     pacing_ratio: float = 0.25
+    fps60_window_s: float = 10.0    # janela do aviso "FPS colado em ~60"
+    fps60_min_frames: int = 300
+    # fase de carregamento (separada da gameplay no resumo)
+    loading_peak_ms: float = 250.0
+    loading_pad_s: float = 5.0
+    loading_initial_s: float = 180.0

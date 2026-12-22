@@ -165,16 +165,39 @@ class FrametimeCollector(Collector):
         st["stutters_min"] = len(recent)
         self.session.frame_stats = st
         self.sample({"p50": round(st["p50"], 2), "p99": round(st["p99"], 2), "avg_fps": round(st["avg_fps"], 1)})
-        if (not self._warned_60 and 58 <= st["avg_fps"] <= 61.5 and len(self.detector.all_frametimes) > 600):
-            for m in self.session.context.get("get_monitors", lambda: [])() or []:
-                if m.enabled and m.primary and m.current_mode:
-                    from ...display import layout as L
-                    best = L.max_refresh_mode(m)
-                    if best and best.refresh >= 100:
-                        self._warned_60 = True
-                        self.session.emit("display", "warn",
-                                          f"FPS medido colado em ~60 com monitor {m.connector} de {best.refresh:.0f} Hz "
-                                          f"(Hz atual {m.current_mode.refresh:.0f})", {"kind": "fps60"})
+        if not self._warned_60:
+            self._check_fps60(now)
+
+    def _check_fps60(self, now):
+        """Avisa se o FPS ficou agrupado em ~60 (limitador/VSync) nos últimos segundos, com monitor de >= 100 Hz."""
+        th, det = self.th, self.detector
+        if not det.all_times:
+            return
+        win = det.window_frametimes(det.all_times[-1] - th.fps60_window_s)
+        if len(win) < th.fps60_min_frames:
+            return
+        avg = 1000.0 / (sum(win) / len(win))
+        if not 58 <= avg <= 61.5:
+            return
+        s = sorted(win)
+        if frametimes.percentile(s, 10) < 15.4 or frametimes.percentile(s, 90) > 18.2:
+            return
+        prof = self.session.context.get("get_profile", lambda: {})() or {}
+        try:
+            lim = float(prof.get("fps_limit"))
+        except (TypeError, ValueError):
+            lim = None
+        if prof.get("fps_limit_enabled") and lim is not None and 58 <= lim <= 61:
+            return  # limitador de 60 ligado de propósito
+        for m in self.session.context.get("get_monitors", lambda: [])() or []:
+            if m.enabled and m.primary and m.current_mode:
+                from ...display import layout as L
+                best = L.max_refresh_mode(m)
+                if best and best.refresh >= 100:
+                    self._warned_60 = True
+                    self.session.emit("display", "warn",
+                                      f"FPS medido colado em ~60 com monitor {m.connector} de {best.refresh:.0f} Hz "
+                                      f"(Hz atual {m.current_mode.refresh:.0f})", {"kind": "fps60"})
 
     def teardown(self):
         self.pending.extend(self.detector.flush(force=True))

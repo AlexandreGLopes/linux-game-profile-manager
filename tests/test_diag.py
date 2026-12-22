@@ -200,5 +200,87 @@ class RecommendationTest(unittest.TestCase):
         self.assertNotIn("gnome-shell", recs[0]["title"])
 
 
+    def _ext(self, *tops):
+        return [{"src": "proc", "level": "warn", "msg": "processos fora do jogo usando CPU: x", "mono": i,
+                 "data": {"top": [list(t) for t in top]}} for i, top in enumerate(tops)]
+
+    def test_steam_not_recommended_to_close(self):
+        from gpm.diag import rules
+        ev = self._ext([("steam", 98.0), ("steamwebhelper", 40.0)])
+        recs = [r for r in rules.build_recommendations(ev) if "externos" in r["title"]]
+        self.assertEqual(len(recs), 1)
+        nomes = recs[0]["title"].split("(")[1].rstrip(")").split(", ")
+        self.assertEqual(nomes, ["steamwebhelper"])
+        self.assertIn("janelas da Steam", recs[0]["action"])
+
+    def test_only_steam_gives_no_external_recommendation(self):
+        from gpm.diag import rules
+        ev = self._ext([("steam", 98.0)])
+        self.assertEqual([r for r in rules.build_recommendations(ev) if "externos" in r["title"]], [])
+
+    def test_fossilize_action_mentions_shader_processing(self):
+        from gpm.diag import rules
+        ev = self._ext([("fossilize_repla", 60.0)])
+        recs = [r for r in rules.build_recommendations(ev) if "externos" in r["title"]]
+        self.assertEqual(len(recs), 1)
+        self.assertIn("processamento de shaders", recs[0]["action"])
+
+
+class CpuFreqTest(unittest.TestCase):
+    def _run(self, steps):
+        """steps: lista de {core: (jiffies_busy_delta, mhz)}; cada passo é um tick. Retorna (session, eventos freqdrop)."""
+        from unittest import mock
+        state = {"busy": {}, "total": 0, "freq": {}}
+        s = Session(collectors=[])
+        cores = sorted(steps[0])
+
+        def fake_read(path, default=""):
+            if path == "/proc/stat":
+                lines = []
+                tot_b = 0
+                for c in cores:
+                    b = state["busy"].get(c, 0)
+                    tot_b += b
+                    lines.append(f"{c} {b} 0 0 {state['total'] - b} 0 0 0 0")
+                lines.insert(0, f"cpu {tot_b} 0 0 {state['total'] * len(cores) - tot_b} 0 0 0 0")
+                return "\n".join(lines)
+            for c in cores:
+                if path == f"/sys/devices/system/cpu/{c}/cpufreq/scaling_cur_freq":
+                    return str(int(state["freq"][c] * 1000))
+            return default
+
+        with mock.patch.object(system, "read", fake_read), mock.patch.object(system.glob, "glob", lambda _p: []):
+            state["total"] = 0
+            c = system.CpuCollector(s)
+            c.setup()
+            for step in steps:
+                state["total"] += 100
+                for core, (busy, mhz) in step.items():
+                    state["busy"][core] = state["busy"].get(core, 0) + busy
+                    state["freq"][core] = mhz
+                c.tick()
+        drops = [e for e in s.events if "queda de frequência" in e["msg"]]
+        return s, drops
+
+    def test_max_and_busy_mhz(self):
+        s, _ = self._run([{"cpu0": (0, 800), "cpu1": (50, 5000), "cpu2": (100, 3000)}])
+        v = s.latest["cpu"]
+        self.assertEqual(v["max_mhz"], 5000)
+        self.assertEqual(v["busy_mhz"], 3000)
+        self.assertEqual(v["max_core"], "cpu2")
+        self.assertIn("mean_mhz", v)
+
+    def test_stable_busy_core_with_idle_slow_cores_no_warning(self):
+        steps = [{"cpu0": (100, 4000), "cpu1": (0, 800), "cpu2": (0, 800)}] * 30
+        _, drops = self._run(steps)
+        self.assertEqual(drops, [])
+
+    def test_busy_core_dropping_warns_once(self):
+        steps = [{"cpu0": (100, 4000), "cpu1": (0, 800)}] * 10 + [{"cpu0": (100, 2000), "cpu1": (0, 800)}] * 10
+        _, drops = self._run(steps)
+        self.assertEqual(len(drops), 1)
+        self.assertIn("cpu0", drops[0]["msg"])
+
+
 if __name__ == "__main__":
     unittest.main()

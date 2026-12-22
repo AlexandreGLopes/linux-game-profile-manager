@@ -94,12 +94,12 @@ class CpuCollector(Collector):
         cores = {k: cpu_percent(self.prev[k], cur[k]) for k in cur if k != "cpu" and k in self.prev}
         total = cpu_percent(self.prev["cpu"], cur["cpu"]) if "cpu" in cur and "cpu" in self.prev else 0
         self.prev = cur
-        freqs = []
+        freqs = {}  # nome do núcleo -> MHz
         for name in cores:
             v = read(f"/sys/devices/system/cpu/{name}/cpufreq/scaling_cur_freq")
             if v.isdigit():
-                freqs.append(int(v))
-        mean_mhz = sum(freqs) / len(freqs) / 1000 if freqs else 0
+                freqs[name] = int(v) / 1000
+        mean_mhz = sum(freqs.values()) / len(freqs) if freqs else 0
         temp = None
         if self.tctl_path:
             v = read(self.tctl_path)
@@ -107,6 +107,10 @@ class CpuCollector(Collector):
         busiest = max(cores, key=cores.get) if cores else None
         values = {"total_pct": round(total, 1), "max_core_pct": round(cores[busiest], 1) if busiest else 0,
                   "max_core": busiest or "", "mean_mhz": round(mean_mhz)}
+        busy_mhz = freqs.get(busiest, 0) if busiest else 0
+        if freqs:
+            values["max_mhz"] = round(max(freqs.values()))
+            values["busy_mhz"] = round(busy_mhz)
         if temp is not None:
             values["tctl_c"] = temp
         self.sample(values)
@@ -116,9 +120,13 @@ class CpuCollector(Collector):
                       {"core": busiest})
         if temp is not None and temp > self.th.cpu_temp_c:
             self.warn("tctl", f"CPU Tctl {temp:.0f}°C (> {self.th.cpu_temp_c:.0f}°C)")
-        self.freq_hist = (self.freq_hist + [mean_mhz])[-20:]
-        if mean_mhz and total > 40 and mean_mhz < 0.75 * max(self.freq_hist):
-            self.warn("freqdrop", f"queda de frequência da CPU: {mean_mhz:.0f} MHz (pico recente {max(self.freq_hist):.0f})")
+        # frequência do núcleo mais ocupado (a média de todos varia com a carga, não com o clock)
+        if busiest and busy_mhz and cores[busiest] >= 90:
+            self.freq_hist = (self.freq_hist + [busy_mhz])[-20:]
+            pico = max(self.freq_hist)
+            if busy_mhz < 0.75 * pico:
+                self.warn("freqdrop", f"queda de frequência no núcleo mais ocupado ({busiest}): "
+                                      f"{busy_mhz:.0f} MHz (pico recente {pico:.0f})", cooldown=30)
 
 
 class PsiCollector(Collector):

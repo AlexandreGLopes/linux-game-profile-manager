@@ -5,6 +5,9 @@ from collections import Counter
 SYSTEM_PROCS = {"Xorg", "Xwayland", "gnome-shell", "kwin_x11", "kwin_wayland", "plasmashell", "pipewire",
                 "pipewire-pulse", "wireplumber", "pulseaudio", "systemd", "kworker", "irq", "nvidia-smi"}
 
+# processos necessários para o jogo rodar: não adianta recomendar fechar
+STEAM_PROCS = {"steam"}
+
 
 def top_cause(stutter_events):
     c = Counter(e["data"]["causes"][0]["cause"] for e in stutter_events if e.get("data", {}).get("causes"))
@@ -50,13 +53,25 @@ def build_recommendations(events, snapshot=None, profile=None):
     for e in warns:
         if e["src"] == "proc" and "fora do jogo" in e["msg"]:
             for name, pct in e["data"].get("top", [])[:2]:
-                if name not in SYSTEM_PROCS and pct >= 10:
+                if name not in SYSTEM_PROCS and name not in STEAM_PROCS and pct >= 10:
                     ext[name] += 1
     if ext:
-        top = ", ".join(n for n, _c in ext.most_common(3))
+        names = [n for n, _c in ext.most_common(3)]
+        top = ", ".join(names)
+        acoes = []
+        for n in names:
+            if n == "steamwebhelper":
+                acoes.append("Feche as janelas da Steam (biblioteca, loja, amigos) enquanto joga; se não usar o overlay "
+                             "da Steam, desative-o nas propriedades do jogo. O steamwebhelper é a interface web da Steam "
+                             "e consome CPU enquanto ela está aberta.")
+            elif n.startswith("fossilize"):
+                acoes.append("Espere o processamento de shaders da Steam terminar antes de jogar (ou desative "
+                             "'Permitir processamento de shaders Vulkan em segundo plano' nas configurações da Steam → Downloads).")
+            else:
+                acoes.append(f"Feche {n} antes de jogar.")
         recs.append({"title": f"Processos externos consumindo CPU ({top})",
                      "why": "Picos de CPU fora do jogo roubam tempo da thread principal.",
-                     "action": f"Feche {top} antes de jogar."})
+                     "action": " ".join(acoes)})
     if any(e["src"] == "kernel" and "split lock" in e["msg"].lower() for e in events):
         recs.append({"title": "Split lock detectado no kernel",
                      "why": "O kernel penaliza (trava) processos que fazem split locks, comum em jogos Windows/Proton.",

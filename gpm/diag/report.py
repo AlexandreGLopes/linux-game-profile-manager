@@ -28,7 +28,17 @@ def build_summary(session):
                   f"- Frames: {st['frames']} · FPS médio: {st['avg_fps']:.1f}",
                   f"- p50: {st['p50']:.1f} ms · p99: {st['p99']:.1f} ms · p99.9: {st['p999']:.1f} ms",
                   f"- 1% low: {st['low1_fps']:.0f} fps · 0.1% low: {st['low01_fps']:.0f} fps", ""]
-    stutters = [e for e in events if e["level"] == "stutter"]
+    all_stutters = [e for e in events if e["level"] == "stutter"]
+    phases = frametimes.split_phases(det.all_times, det.all_frametimes, all_stutters, session.thresholds) \
+        if det and det.all_frametimes else None
+    if phases and len(phases["gameplay_ft"]) >= 300:
+        gp = frametimes.compute_stats(phases["gameplay_ft"])
+        lines += ["## Gameplay (sem menus/carregamento inicial e telas de carregamento)", "",
+                  f"- Frames: {gp['frames']} · FPS médio: {gp['avg_fps']:.1f}",
+                  f"- p50: {gp['p50']:.1f} ms · p99: {gp['p99']:.1f} ms · p99.9: {gp['p999']:.1f} ms",
+                  f"- 1% low: {gp['low1_fps']:.0f} fps · 0.1% low: {gp['low01_fps']:.0f} fps",
+                  f"- Excluídos: {phases['excluded_s']:.0f} s de menus/carregamento", ""]
+    stutters = phases["gameplay_events"] if phases else all_stutters
     if stutters:
         ranking = rules.top_cause(stutters)
         lines += ["## Stutters por causa", ""] + [f"- {c}: {n} de {len(stutters)}" for c, n in ranking] + [""]
@@ -40,6 +50,11 @@ def build_summary(session):
             if e["data"].get("context"):
                 lines.append(f"  - {e['data']['context']}")
         lines.append("")
+    if phases and phases["loading_events"]:
+        le = phases["loading_events"]
+        worst_ms = max(e["data"].get("peak_ms", 0) for e in le)
+        lines += ["## Carregamento", "",
+                  f"- {len(le)} travadas de carregamento (pior: {worst_ms:.0f} ms), fora do ranking acima", ""]
     snap_warn = [e["msg"] for e in events if e["src"] == "snapshot" and e["level"] == "warn"]
     if snap_warn:
         lines += ["## Avisos do snapshot", ""] + [f"- {w}" for w in snap_warn] + [""]
