@@ -4,10 +4,13 @@ import os
 import shutil
 import subprocess
 from dataclasses import dataclass, field
-from typing import Callable, List, Optional
+from typing import Callable, FrozenSet, List, Optional
+
+from .. import hardware
 
 HELPER_PATH = "/usr/local/libexec/gpm-helper"
 REQUIRED, RECOMMENDED, OPTIONAL = "obrigatória", "recomendada", "opcional"
+AMD, NVIDIA, HYBRID = frozenset({"amd"}), frozenset({"nvidia"}), frozenset({"intel"})  # 'intel' = híbrido Intel + NVIDIA
 
 
 def _which(name):
@@ -29,6 +32,7 @@ class Tool:
     needed_by: List[str]
     level: str
     note: str = ""    # dica quando não há botão de instalação
+    vendors: FrozenSet[str] = frozenset({"any"})   # fabricantes para os quais a ferramenta vale
 
 
 CATALOG = [
@@ -56,13 +60,25 @@ CATALOG = [
     Tool("sysstat", "sysstat", "pidstat/iostat para análise manual.", _which("pidstat"),
          ["sysstat"], None, ["análise manual"], OPTIONAL),
     Tool("radeontop", "radeontop", "Monitor de uso da GPU AMD no terminal.", _which("radeontop"),
-         ["radeontop"], None, ["monitor AMD"], OPTIONAL),
+         ["radeontop"], None, ["monitor AMD"], OPTIONAL, vendors=AMD),
     Tool("corectrl", "CoreCtrl", "GUI de clocks/fan da AMD.", _which("corectrl"),
-         ["corectrl"], None, ["clocks/fan AMD"], OPTIONAL),
+         ["corectrl"], None, ["clocks/fan AMD"], OPTIONAL, vendors=AMD),
     Tool("lact", "LACT", "Overclock/undervolt/curva de fan da AMD.", _which("lact"),
-         None, "https://github.com/ilya-zlobintsev/LACT/releases", ["OC/undervolt AMD"], OPTIONAL),
+         None, "https://github.com/ilya-zlobintsev/LACT/releases", ["OC/undervolt AMD"], OPTIONAL, vendors=AMD),
     Tool("amdgpu_top", "amdgpu_top", "Métricas detalhadas da GPU AMD.", _which("amdgpu_top"),
-         None, "https://github.com/Umio-Yasuno/amdgpu_top/releases", ["métricas AMD"], OPTIONAL),
+         None, "https://github.com/Umio-Yasuno/amdgpu_top/releases", ["métricas AMD"], OPTIONAL, vendors=AMD),
+    Tool("nvidia_driver", "Driver proprietário NVIDIA", "Necessário para o painel NVIDIA, o Diagnóstico da GPU e o DLSS.",
+         lambda: os.path.exists("/proc/driver/nvidia/version"), None, None, ["aba Máquina", "Diagnóstico"], REQUIRED,
+         note="Instale com: sudo ubuntu-drivers install (e reinicie).", vendors=NVIDIA),
+    Tool("nvidia_smi", "nvidia-smi", "Telemetria e controle de clocks/potência da GPU NVIDIA.", _which("nvidia-smi"),
+         None, None, ["painel NVIDIA", "Diagnóstico"], RECOMMENDED,
+         note="Vem junto com o driver NVIDIA (pacote nvidia-utils).", vendors=NVIDIA),
+    Tool("nvidia_settings", "nvidia-settings", "PowerMizer, SyncToVBlank e AllowFlipping (só em sessão X11).",
+         _which("nvidia-settings"), ["nvidia-settings"], None, ["aba Máquina (X11)"], OPTIONAL, vendors=NVIDIA),
+    Tool("nvidia_prime", "nvidia-prime", "prime-select: alterna o modo PRIME (só notebook híbrido).",
+         _which("prime-select"), ["nvidia-prime"], None, ["aba Máquina (híbrido)"], OPTIONAL, vendors=HYBRID),
+    Tool("nvtop", "nvtop", "Monitor de uso da GPU no terminal (NVIDIA, AMD e Intel).", _which("nvtop"),
+         ["nvtop"], None, ["monitor de GPU"], OPTIONAL),
     Tool("gamescope", "gamescope", "Compositor de jogos (wrapper opcional). Sem pacote no Ubuntu 24.04.",
          _which("gamescope"), None, "https://github.com/ValveSoftware/gamescope", ["wrapper gamescope"], OPTIONAL),
     Tool("xrandr", "xrandr", "Controle de monitores em X11 não-GNOME.", _which("xrandr"),
@@ -80,8 +96,19 @@ def status(tool: Tool) -> bool:
         return False
 
 
-def missing(levels=None, catalog=None) -> List[Tool]:
-    return [t for t in (catalog or CATALOG) if not status(t) and (levels is None or t.level in levels)]
+def relevant(tool: Tool, vendor: Optional[str]) -> bool:
+    """A ferramenta vale para o fabricante ativo? vendor=None: sem filtro. 'intel' (híbrido) inclui NVIDIA."""
+    if vendor is None or "any" in tool.vendors:
+        return True
+    return bool(tool.vendors & hardware.active_vendors(vendor))
+
+
+def catalog_for(vendor: Optional[str], catalog=None) -> List[Tool]:
+    return [t for t in (catalog or CATALOG) if relevant(t, vendor)]
+
+
+def missing(levels=None, catalog=None, vendor=None) -> List[Tool]:
+    return [t for t in catalog_for(vendor, catalog) if not status(t) and (levels is None or t.level in levels)]
 
 
 def apt_candidate(pkg: str) -> bool:

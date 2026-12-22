@@ -6,9 +6,9 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk
 
-from .. import sysinfo
+from .. import hardware, sysinfo
 from ..display import layout as L
-from ..gpu import amd
+from ..gpu import amd, nvidia
 from ..ui.widgets import hbox, vbox
 
 OK, WARN, INFO = "✅", "⚠️", "ℹ️"
@@ -83,6 +83,13 @@ class KernelPanel:
             self._row(WARN, "VRR desligado (GNOME 46: precisa da flag experimental variable-refresh-rate e de logout depois)",
                       "Habilita Adaptive-Sync/FreeSync no Mutter; reduz tearing e stutter com FPS variável.",
                       self._btn("Ativar flag VRR", self.on_enable_vrr))
+
+        # NVIDIA: driver proprietário, versão e nvidia-drm.modeset
+        icons = {"ok": OK, "warn": WARN, "info": INFO}
+        driver_version = nvidia.driver_version()
+        for level, text, tip in nvidia.kernel_checks(hardware.detect_gpus(), driver_version,
+                                                      nvidia.modeset(version=driver_version)):
+            self._row(icons[level], text, tip)
 
         cpu = sysinfo.cpu_info()
         gov = cpu["governor"] or "?"

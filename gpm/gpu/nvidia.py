@@ -409,3 +409,33 @@ def format_static(static):
     if static.get("control"):
         extra.append(f"power/control: {static['control']}")
     return " · ".join(extra)
+
+
+MODESET_HOWTO = ("Para ativar: crie /etc/modprobe.d/nvidia-drm.conf com a linha `options nvidia-drm modeset=1`, rode "
+                 "`sudo update-initramfs -u` e reinicie. O app não edita esses arquivos.")
+
+
+def kernel_checks(gpus, version, modeset_result):
+    """Linhas do checklist de kernel para NVIDIA: [(nível, texto, dica)] com nível ok|warn|info. Vazio sem GPU NVIDIA."""
+    nv = [g for g in gpus if g["vendor"] == "nvidia"]
+    if not nv:
+        return []
+    rows = []
+    if any(g.get("driver") == "nouveau" for g in nv):
+        rows.append(("warn", "Driver proprietário NVIDIA não carregado (nouveau). Instale com `sudo ubuntu-drivers install`.", ""))
+        return rows
+    if not version:
+        rows.append(("warn", "Driver proprietário NVIDIA não carregado (/proc/driver/nvidia/version ausente)",
+                     "Instale com `sudo ubuntu-drivers install` e reinicie."))
+        return rows
+    rows.append(("ok", f"Driver proprietário NVIDIA carregado (versão {version})", ""))
+    value, source = modeset_result
+    if value is True:
+        rows.append(("ok", f"nvidia-drm.modeset=1 ({source})",
+                     "Necessário para Wayland e gamescope."))
+    elif value is False:
+        rows.append(("warn", f"nvidia-drm.modeset desligado ({source}): necessário para Wayland e gamescope. {MODESET_HOWTO}", ""))
+    else:
+        rows.append(("info", "nvidia-drm.modeset: não verificado (o parâmetro do sysfs só é legível como root). "
+                             f"Necessário para Wayland e gamescope. {MODESET_HOWTO}", ""))
+    return rows

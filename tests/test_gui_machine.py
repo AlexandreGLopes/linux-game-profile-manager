@@ -31,6 +31,30 @@ GPUS_NV = [{"card": "card1", "vendor": "nvidia", "pci_id": "0x10de", "driver": "
            {"card": "card2", "vendor": "intel", "pci_id": "0x8086", "driver": "i915", "pci_bus": "0000:00:02.0"}]
 
 
+def labels_of(widget):
+    texts = []
+
+    def walk(w):
+        if isinstance(w, Gtk.Label):
+            texts.append(w.get_text() or w.get_label())
+        if isinstance(w, Gtk.Container):
+            w.foreach(walk)
+    walk(widget)
+    return " | ".join(texts)
+
+
+def tools_labels(app):
+    texts = []
+
+    def walk(w):
+        if isinstance(w, Gtk.Label):
+            texts.append(w.get_text() or w.get_label())
+        if isinstance(w, Gtk.Container):
+            w.foreach(walk)
+    walk(app.tools.list_box)
+    return " | ".join(texts)
+
+
 def pump(seconds, until=None):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -128,6 +152,11 @@ class MachineTab(unittest.TestCase):
         s = app.amd_panel.stats
         self.assertEqual(app.amd_panel.level_combo.get_active_id(), s["level"])
         self.assertEqual(app.amd_panel.profile_combo.get_active_id(), s["profile"])
+        tools = tools_labels(app)   # aba Ferramentas: só AMD e gerais
+        self.assertIn("radeontop", tools)
+        self.assertIn("nvtop", tools)
+        self.assertNotIn("nvidia-settings", tools)
+        self.assertNotIn("nvidia-prime", tools)
         self.assert_no_traceback(env)
 
     def test_amd_combos_follow_card_not_last_choice(self):
@@ -206,6 +235,14 @@ class MachineTab(unittest.TestCase):
         # controles refletem a placa: limite de potência 60 W em 5-75 W
         self.assertEqual(panel.power_spin.get_value(), 60)
         self.assertEqual(panel.power_spin.get_range(), (5.0, 75.0))
+        tools = tools_labels(app)   # híbrido: NVIDIA e gerais, sem AMD
+        for needle in ("nvidia-settings", "nvidia-prime", "nvtop", "Driver proprietário NVIDIA"):
+            self.assertIn(needle, tools)
+        self.assertNotIn("radeontop", tools)
+        self.assertNotIn("CoreCtrl", tools)
+        kernel = labels_of(app.kernel_panel.rows_box)   # checklist de kernel com as linhas NVIDIA
+        self.assertIn("Driver proprietário NVIDIA carregado (versão 580.196.07)", kernel)
+        self.assertIn("nvidia-drm.modeset=1", kernel)
         self.assert_no_traceback(env)
 
     def test_nvidia_x11_and_helper_actions(self):

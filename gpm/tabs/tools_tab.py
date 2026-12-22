@@ -12,8 +12,9 @@ OK_ICON, MISSING_ICON = "✅", "❌"
 
 
 class ToolsTab:
-    def __init__(self, set_status):
+    def __init__(self, set_status, get_vendor=lambda: None):
         self.set_status = set_status
+        self.get_vendor = get_vendor   # fabricante ativo: só as ferramentas dele (e as gerais) aparecem
         self.widget = vbox(8)
         self.widget.set_border_width(12)
         self.apt_ok = {}   # tool.id -> instalável via apt? (preenchido em thread)
@@ -32,10 +33,10 @@ class ToolsTab:
 
         row = hbox(8)
         self.btn_all = Gtk.Button(label="Instalar todas as que faltam (apt)")
-        self.btn_all.connect("clicked", lambda *_: self.install(deps.missing()))
+        self.btn_all.connect("clicked", lambda *_: self.install(deps.missing(vendor=self.get_vendor())))
         self.btn_rec = Gtk.Button(label="Instalar recomendadas")
         self.btn_rec.connect("clicked", lambda *_: self.install(
-            deps.missing({deps.REQUIRED, deps.RECOMMENDED})))
+            deps.missing({deps.REQUIRED, deps.RECOMMENDED}, vendor=self.get_vendor())))
         btn_check = Gtk.Button(label="Reverificar")
         btn_check.connect("clicked", lambda *_: self.refresh())
         for b in (self.btn_all, self.btn_rec, btn_check):
@@ -65,7 +66,7 @@ class ToolsTab:
     def refresh(self):
         for c in self.list_box.get_children():
             self.list_box.remove(c)
-        for t in deps.CATALOG:
+        for t in deps.catalog_for(self.get_vendor()):
             present = deps.status(t)
             row = hbox(10)
             row.pack_start(Gtk.Label(label=OK_ICON if present else MISSING_ICON), False, False, 0)
@@ -106,8 +107,10 @@ class ToolsTab:
         return None
 
     def _update_footer(self):
-        pend_all = [t for t in deps.missing() if t.apt and self.apt_ok.get(t.id, True)]
-        pend_rec = [t for t in deps.missing({deps.REQUIRED, deps.RECOMMENDED}) if t.apt and self.apt_ok.get(t.id, True)]
+        vendor = self.get_vendor()
+        pend_all = [t for t in deps.missing(vendor=vendor) if t.apt and self.apt_ok.get(t.id, True)]
+        pend_rec = [t for t in deps.missing({deps.REQUIRED, deps.RECOMMENDED}, vendor=vendor)
+                    if t.apt and self.apt_ok.get(t.id, True)]
         self.btn_all.set_sensitive(bool(pend_all) and not self.busy)
         self.btn_rec.set_sensitive(bool(pend_rec) and not self.busy)
 

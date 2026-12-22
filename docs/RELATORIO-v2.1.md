@@ -1,7 +1,7 @@
 # Game Profile Manager v2.1: relatório de implementação
 
 Plano de origem: [PLANO-v2.1-nvidia.md](PLANO-v2.1-nvidia.md). **Em andamento**: este arquivo é atualizado a cada
-fase e fechado ao fim da fase 6. Fases concluídas até aqui: 0 a 4 (uma por commit, ver `git log`).
+fase e fechado ao fim da fase 6. Fases concluídas até aqui: 0 a 5 (uma por commit, ver `git log`).
 
 ## 1. O que foi feito
 
@@ -12,6 +12,7 @@ fase e fechado ao fim da fase 6. Fases concluídas até aqui: 0 a 4 (uma por com
 | 2 | Coletor de GPU NVIDIA (um processo `nvidia-smi -lms`), escolha do coletor por fabricante, correlação (GPU quente/limitada, também para AMD), snapshot e avisos | `gpm/diag/collectors/gpu_nvidia.py`, `session.py`, `correlate.py`, `snapshot.py` |
 | 3 | Helper root renomeado para `gpm-helper`, com `nvidia-lock-clocks`, `nvidia-reset-clocks` e `nvidia-power-limit`; `install.sh` remove o nome antigo | `helpers/gpm-helper`, `install.sh`, `gpm/tools/deps.py` |
 | 4 | `NvidiaPanel` na aba Máquina (estado ao vivo, modo jogo, restaurar, limite de potência, subseção X11/nvidia-settings); todo o código NVIDIA saiu de `machine_tab.py` (779 para 288 linhas); combos do AMD e do NVIDIA passam a mostrar o valor atual da placa | `gpm/tabs/nvidia_panel.py`, `gpm/tabs/machine_tab.py`, `gpm/tabs/amd_panel.py`, `tests/test_gui_machine.py` |
+| 5 | Ferramentas por fabricante (`Tool.vendors`, `relevant`, `catalog_for`); 5 ferramentas novas (driver, `nvidia-smi`, `nvidia-settings`, `nvidia-prime`, `nvtop`); linhas NVIDIA no checklist de kernel (driver, versão, `nvidia-drm.modeset` com o passo a passo) | `gpm/tools/deps.py`, `gpm/tabs/tools_tab.py`, `gpm/tabs/kernel_panel.py`, `gpm/gpu/nvidia.py` |
 
 ## 2. O que ficou de fora e por quê
 
@@ -43,3 +44,17 @@ fase e fechado ao fim da fase 6. Fases concluídas até aqui: 0 a 4 (uma por com
 - **Fase 4 (automático):** a aba Máquina foi montada fora da tela (`Gtk.OffscreenWindow`, HOME temporário) com vendor
   `amd` (máquina real), `nvidia`/`intel` em Wayland e em X11 (GPU simulada com as fixtures reais) e com `nouveau`, sem
   exceção. Em Wayland nenhum `nvidia-settings` é executado, nem forçando o clique.
+
+## 5. Pacotes confirmados (fase 5)
+
+`apt-cache policy` no Zorin OS 18.2 (base Ubuntu 24.04 noble, repositório `br.archive.ubuntu.com`), em 2026-12-22:
+
+| Ferramenta | Pacote | Candidato | Componente |
+|---|---|---|---|
+| nvidia-settings | `nvidia-settings` | 510.47.03-0ubuntu4.24.04.1 | noble-updates/main |
+| nvidia-prime | `nvidia-prime` | 0.8.17.2 | noble/main |
+| nvtop | `nvtop` | 3.0.2-1 | noble/multiverse |
+
+O `nvidia-settings` do repositório (510) é bem mais antigo que o driver (580 no notebook); funciona para PowerMizer e
+VSync, mas é o pacote que o plano manda usar. `nvidia-smi` e o driver não têm entrada de apt no catálogo: vêm do
+`ubuntu-drivers install` (o pacote `nvidia-utils-580` tem candidato 580.196.07 em noble-updates/restricted).

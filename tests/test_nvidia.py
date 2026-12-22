@@ -185,6 +185,39 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(s["driver"], "580.196.07")
 
 
+class KernelChecks(unittest.TestCase):
+    nv = [{"vendor": "nvidia", "driver": "nvidia"}, {"vendor": "intel", "driver": "i915"}]
+
+    def test_no_nvidia_gpu(self):
+        self.assertEqual(nvidia.kernel_checks([{"vendor": "amd", "driver": "amdgpu"}], "", (None, "desconhecido")), [])
+
+    def test_nouveau(self):
+        rows = nvidia.kernel_checks([{"vendor": "nvidia", "driver": "nouveau"}], "", (None, "desconhecido"))
+        self.assertEqual([r[0] for r in rows], ["warn"])
+        self.assertIn("nouveau", rows[0][1])
+
+    def test_driver_not_loaded(self):
+        rows = nvidia.kernel_checks(self.nv, "", (None, "desconhecido"))
+        self.assertEqual([r[0] for r in rows], ["warn"])
+
+    def test_ok(self):
+        rows = nvidia.kernel_checks(self.nv, "580.196.07", (True, "padrão do driver"))
+        self.assertEqual([r[0] for r in rows], ["ok", "ok"])
+        self.assertIn("580.196.07", rows[0][1])
+        self.assertIn("modeset=1", rows[1][1])
+
+    def test_modeset_off_explains_how(self):
+        rows = nvidia.kernel_checks(self.nv, "570.153.02", (False, "cmdline"))
+        self.assertEqual(rows[1][0], "warn")
+        self.assertIn("/etc/modprobe.d/", rows[1][1])
+        self.assertIn("update-initramfs -u", rows[1][1])
+        self.assertIn("não edita", rows[1][1])
+
+    def test_modeset_unknown_is_info_not_warning(self):
+        rows = nvidia.kernel_checks(self.nv, "550.54", (None, "desconhecido"))
+        self.assertEqual(rows[1][0], "info")
+
+
 class Presentation(unittest.TestCase):
     def stats(self):
         d = SETS[[f"{x.parent.name}/{x.name}" for x in SETS].index("notebook4050-ondemand-wayland/jogo")]

@@ -39,7 +39,7 @@ class App(MachineTabMixin, Gtk.Window):
             set_status=self.status_label.set_text,
             extra_collect=self._collect_machine_fields,
             extra_apply=self._apply_machine_fields,
-            on_vendor=self.update_machine_vendor,
+            on_vendor=self._on_vendor,
         )
         self.notebook.append_page(self.steam.widget, Gtk.Label(label="Steam"))
         self.notebook.append_page(machine_tab, Gtk.Label(label="Máquina"))
@@ -54,12 +54,18 @@ class App(MachineTabMixin, Gtk.Window):
                              "mangohud_dir": None})
         self.notebook.append_page(self.diag.widget, Gtk.Label(label="Diagnóstico"))
         self.monitors.listeners.append(self.diag.on_monitors_changed)
-        self.tools = ToolsTab(set_status=self.status_label.set_text)
+        self.tools = ToolsTab(set_status=self.status_label.set_text, get_vendor=lambda: self.steam.vendor)
         self.tools_page = self.notebook.append_page(self.tools.widget, Gtk.Label(label="Ferramentas"))
         self._maybe_show_tools_bar()
 
+    def _on_vendor(self, vendor):
+        """Fabricante ativo mudou: painel da aba Máquina e lista de ferramentas passam a mostrar só o dele."""
+        self.update_machine_vendor(vendor)
+        if hasattr(self, "tools"):
+            self.tools.refresh()
+
     def _maybe_show_tools_bar(self):
-        faltam = deps.missing({deps.REQUIRED, deps.RECOMMENDED})
+        faltam = deps.missing({deps.REQUIRED, deps.RECOMMENDED}, vendor=self.steam.vendor)
         if not faltam:
             return
         bar = Gtk.InfoBar()
