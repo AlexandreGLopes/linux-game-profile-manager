@@ -1,0 +1,8 @@
+
+1 X Screen on HOST:0
+
+    [0] HOST:0.0 (NVIDIA GeForce RTX 4050 Laptop GPU)
+
+      Has the following name:
+        SCREEN-0
+

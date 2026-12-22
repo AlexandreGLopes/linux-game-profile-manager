@@ -1,0 +1,3 @@
+== 0000:01:00.0
+runtime_status: active
+control: auto

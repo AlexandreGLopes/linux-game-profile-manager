@@ -1,0 +1,5 @@
+
+ERROR: Error resolving target specification 'gpu:0' (No targets match target specification), specified in query '[gpu:0]/GpuPowerMizerMode'.
+
+
+[coleta] comando terminou com código 1: nvidia-settings -q '[gpu:0]/GpuPowerMizerMode'

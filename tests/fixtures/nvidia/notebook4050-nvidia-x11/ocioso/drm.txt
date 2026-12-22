@@ -1,0 +1,2 @@
+card1 vendor=0x10de device=0x28a1 driver=../../../../bus/pci/drivers/nvidia pci_bus=0000:01:00.0
+card2 vendor=0x8086 device=0xa7a8 driver=../../../bus/pci/drivers/i915 pci_bus=0000:00:02.0

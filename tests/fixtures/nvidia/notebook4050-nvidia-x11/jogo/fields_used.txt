@@ -1,0 +1,3 @@
+campos: index,name,driver_version,pci.bus_id,pstate,utilization.gpu,utilization.memory,clocks.gr,clocks.mem,clocks.max.gr,clocks.max.mem,memory.used,memory.total,temperature.gpu,power.draw,power.limit,power.default_limit,power.min_limit,power.max_limit,fan.speed,clocks_event_reasons.active
+campo de throttle escolhido: clocks_event_reasons.active
+campos ausentes no help (removidos): nenhum

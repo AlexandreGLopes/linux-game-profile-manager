@@ -1,0 +1,8 @@
+
+1 GPU on wayland-0
+
+    [0] [gpu:0] (NVIDIA GeForce RTX 4050 Laptop GPU)
+
+      Has the following names:
+        GPU-0
+

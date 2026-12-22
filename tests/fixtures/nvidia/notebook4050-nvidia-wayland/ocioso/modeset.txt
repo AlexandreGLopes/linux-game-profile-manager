@@ -1,0 +1,3 @@
+modeset: cat: /sys/module/nvidia_drm/parameters/modeset: Permission denied
+fbdev: cat: /sys/module/nvidia_drm/parameters/fbdev: Permission denied
+[coleta] comando terminou com código 1: for f in modeset fbdev; do echo -n "$f: "; cat /sys/module/nvidia_drm/parameters/$f; done

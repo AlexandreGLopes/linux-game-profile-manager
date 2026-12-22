@@ -1,0 +1,5 @@
+
+  Attribute 'GPUPowerMizerMode' (HOST:0[gpu:0]): 0.
+    Valid values for 'GPUPowerMizerMode' are: 0, 1 and 2.
+    'GPUPowerMizerMode' can use the following target types: GPU.
+
