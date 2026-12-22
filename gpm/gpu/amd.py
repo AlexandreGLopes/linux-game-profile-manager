@@ -1,13 +1,11 @@
 """AMD: leitura do sysfs (amdgpu) e escrita via helper root (pkexec). Sem Gtk."""
 import glob
-import os
-import subprocess
 from pathlib import Path
 
 from .. import hardware
+from .helper import HELPER, helper_available, run_helper  # noqa: F401  (reexportados: amd.run_helper etc.)
 from ..sysinfo import parse_dpm_clock, parse_power_profiles, read
 
-HELPER = "/usr/local/libexec/gpm-amd-helper"
 LEVELS = [("auto", "auto"), ("high", "high"), ("profile_peak", "profile_peak"), ("manual", "manual")]
 GAME_LEVEL = "high"
 GAME_PROFILE_NAME = "3D_FULL_SCREEN"
@@ -18,10 +16,6 @@ def find_card(drm_root="/sys/class/drm"):
         if g["vendor"] == "amd":
             return g["card"]
     return None
-
-
-def helper_available() -> bool:
-    return os.access(HELPER, os.X_OK)
 
 
 def read_stats(card, drm_root="/sys/class/drm"):
@@ -59,23 +53,6 @@ def profile_index(stats, name):
         if n == name:
             return i
     return None
-
-
-def run_helper(args, timeout=120):
-    """Executa o helper via pkexec. Retorna (ok, mensagem). Bloqueante: chamar em thread."""
-    if not helper_available():
-        return False, "Helper não instalado. Rode o install.sh."
-    try:
-        res = subprocess.run(["pkexec", HELPER, *args], capture_output=True, text=True, timeout=timeout)
-    except FileNotFoundError:
-        return False, "pkexec não encontrado (instale o pacote 'pkexec')."
-    except subprocess.TimeoutExpired:
-        return False, "Tempo esgotado esperando o pkexec."
-    if res.returncode == 0:
-        return True, ""
-    if res.returncode in (126, 127):
-        return False, "Autenticação cancelada ou negada."
-    return False, (res.stderr.strip() or f"Helper retornou código {res.returncode}.")
 
 
 class FastReader:

@@ -10,8 +10,16 @@ VENDOR_LABELS = {"amd": "AMD", "nvidia": "NVIDIA", "intel": "Intel híbrido"}
 VENDOR_SHORT = {"amd": "AMD", "nvidia": "NVIDIA", "intel": "Intel"}
 
 
+def gpu_driver(card, drm_root="/sys/class/drm") -> str:
+    """Nome do driver do kernel da GPU (nvidia, nouveau, amdgpu, i915, xe) ou '' se desconhecido."""
+    try:
+        return os.path.basename(os.readlink(f"{drm_root}/{card}/device/driver"))
+    except OSError:
+        return ""
+
+
 def detect_gpus(drm_root="/sys/class/drm"):
-    """Retorna [{'card': 'card1', 'vendor': 'amd', 'pci_id': '0x1002'}...]."""
+    """Retorna [{'card': 'card1', 'vendor': 'amd', 'pci_id': '0x1002', 'driver': 'amdgpu', 'pci_bus': '0000:06:00.0'}...]."""
     gpus = []
     root = Path(drm_root)
     if not root.is_dir():
@@ -25,7 +33,11 @@ def detect_gpus(drm_root="/sys/class/drm"):
             continue
         vendor = VENDOR_IDS.get(pci_id)
         if vendor:
-            gpus.append({"card": entry.name, "vendor": vendor, "pci_id": pci_id})
+            gpus.append({
+                "card": entry.name, "vendor": vendor, "pci_id": pci_id,
+                "driver": gpu_driver(entry.name, drm_root),
+                "pci_bus": os.path.basename(os.path.realpath(entry / "device")),
+            })
     return gpus
 
 

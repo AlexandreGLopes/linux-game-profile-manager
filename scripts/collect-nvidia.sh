@@ -25,8 +25,8 @@ cap() {
 # --- campos do nvidia-smi (seção 2.2 do plano) ---
 BASE_FIELDS=(index name driver_version pci.bus_id pstate utilization.gpu utilization.memory
     clocks.gr clocks.mem clocks.max.gr clocks.max.mem memory.used memory.total
-    temperature.gpu power.draw power.limit power.default_limit power.min_limit
-    power.max_limit fan.speed)
+    temperature.gpu power.draw power.limit enforced.power.limit power.default_limit
+    power.min_limit power.max_limit clocks.default_applications.graphics fan.speed)
 
 # Ordem dos arquivos: smi_help_query.txt primeiro, pois define os campos usados nas consultas.
 cap smi_help_query.txt 'nvidia-smi --help-query-gpu'
@@ -104,7 +104,7 @@ else
         "$OUT/smi_query_header.csv" "$OUT/smi_loop.csv" > /dev/null
 fi
 cap smi_q_power_clock.txt 'nvidia-smi -q -d POWER,CLOCK,PERFORMANCE,TEMPERATURE'
-cap smi_supported_clocks.txt 'nvidia-smi -q -d SUPPORTED_CLOCKS | head -60'
+cap supported_clocks.csv 'nvidia-smi --query-supported-clocks=mem,gr --format=csv,noheader,nounits'
 
 # --- nvidia-settings (falha em Wayland; a mensagem de erro também é fixture) ---
 cap nvsettings_gpus.txt 'nvidia-settings -q gpus'
