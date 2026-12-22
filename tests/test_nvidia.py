@@ -106,6 +106,18 @@ class Fixtures(unittest.TestCase):
             self.assertEqual(nvidia.driver_version(d / "proc_driver_version.txt"), "580.196.07")
         self.assertEqual(nvidia.driver_version("/nao/existe"), "")
 
+    def test_driver_version_open_module(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t) / "version"
+            p.write_text("NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  570.153.02  "
+                         "Release Build  (dvs-builder@U22-I3-AE18-23-3)  Thu Mar 20 2025\n"
+                         "GCC version:  gcc version 13.3.0 (Ubuntu 13.3.0)\n")
+            self.assertEqual(nvidia.driver_version(p), "570.153.02")
+            p.write_text("NVRM version: NVIDIA UNIX x86_64 Kernel Module  550.54\n")
+            self.assertEqual(nvidia.driver_version(p), "550.54")
+            p.write_text("GCC version: gcc version 13.3.0\n")
+            self.assertEqual(nvidia.driver_version(p), "")
+
     def test_supported_clocks_csv(self):
         for d in ("ocioso", "jogo"):
             pairs = nvidia.parse_supported_clocks(read(EXTRA / d / "supported_clocks.csv"))
@@ -242,6 +254,30 @@ class Modeset(unittest.TestCase):
         self.assertEqual(nvidia.modeset(**self.kw), (False, "modprobe.d"))
         (self.dir / "usr" / "z.conf").write_text("options nvidia_drm modeset=1 fbdev=1  # comentário\n")
         self.assertEqual(nvidia.modeset(**self.kw), (True, "modprobe.d"))   # o último lido vence
+
+    def conf(self, d, name, value):
+        (self.dir / d).mkdir(exist_ok=True)
+        (self.dir / d / name).write_text(f"options nvidia-drm modeset={value}\n")
+
+    def prio_kw(self):
+        # prioridade: /etc > /run > /usr/lib > /lib
+        kw = dict(self.kw)
+        kw["modprobe_dirs"] = tuple(str(self.dir / d) for d in ("etc", "run", "usrlib", "lib"))
+        return kw
+
+    def test_modprobe_alphabetical_across_dirs(self):
+        self.conf("etc", "zz-user.conf", 0)
+        self.conf("lib", "nvidia-kms.conf", 1)
+        self.assertEqual(nvidia.modeset(**self.prio_kw()), (False, "modprobe.d"))
+
+    def test_modprobe_same_name_higher_priority_wins(self):
+        self.conf("etc", "nvidia.conf", 0)
+        self.conf("lib", "nvidia.conf", 1)
+        self.assertEqual(nvidia.modeset(**self.prio_kw()), (False, "modprobe.d"))
+
+    def test_modprobe_only_lib(self):
+        self.conf("lib", "nvidia.conf", 1)
+        self.assertEqual(nvidia.modeset(**self.prio_kw()), (True, "modprobe.d"))
 
     def test_only_commented_line_is_ignored(self):
         (self.dir / "modprobe.d" / "a.conf").write_text("# options nvidia-drm modeset=1\n")

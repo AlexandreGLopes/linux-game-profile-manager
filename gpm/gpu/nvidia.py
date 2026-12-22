@@ -57,10 +57,15 @@ def driver_version(proc_version=PROC_VERSION) -> str:
     """Versão do módulo do kernel ('580.196.07') ou '' se o driver proprietário não está carregado."""
     try:
         with open(proc_version) as f:
-            m = re.search(r"Kernel Module\s+(\S+)", f.read())
+            text = f.read()
     except OSError:
         return ""
-    return m.group(1) if m else ""
+    # Módulo fechado: 'Kernel Module  580.196.07'; aberto: 'Open Kernel Module for x86_64  570.153.02'.
+    for line in text.splitlines():
+        if line.startswith("NVRM version"):
+            m = re.search(r"\b(\d+\.\d+(?:\.\d+)?)\b", line)
+            return m.group(1) if m else ""
+    return ""
 
 
 def _version_tuple(v):
@@ -90,18 +95,24 @@ def modeset(param=MODESET_PARAM, cmdline="/proc/cmdline", modprobe_dirs=MODPROBE
             return m[-1] in ("1", "y", "Y"), "cmdline"
     except OSError:
         pass
-    found = None
+    # Precedência do modprobe: para o mesmo nome de arquivo vale o da pasta de maior prioridade
+    # (modprobe_dirs vem em ordem de prioridade); os arquivos são lidos em ordem alfabética do nome
+    # e a última opção modeset= vence.
+    confs = {}
     for d in modprobe_dirs:
-        for path in sorted(glob.glob(os.path.join(d, "*.conf"))):
-            try:
-                with open(path) as f:
-                    for line in f:
-                        line = line.split("#", 1)[0]
-                        m = re.match(r"\s*options\s+nvidia[-_]drm\b.*\bmodeset=(\w+)", line)
-                        if m:
-                            found = m.group(1) in ("1", "y", "Y")
-            except OSError:
-                continue
+        for path in glob.glob(os.path.join(d, "*.conf")):
+            confs.setdefault(os.path.basename(path), path)
+    found = None
+    for name in sorted(confs):
+        try:
+            with open(confs[name]) as f:
+                for line in f:
+                    line = line.split("#", 1)[0]
+                    m = re.match(r"\s*options\s+nvidia[-_]drm\b.*\bmodeset=(\w+)", line)
+                    if m:
+                        found = m.group(1) in ("1", "y", "Y")
+        except OSError:
+            continue
     if found is not None:
         return found, "modprobe.d"
     ver = driver_version() if version is None else version
