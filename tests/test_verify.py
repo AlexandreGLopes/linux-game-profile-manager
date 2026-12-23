@@ -18,6 +18,12 @@ THERMAL_HOT = {"pkg_temp_p50": 89, "pl1_min": 45, "pl1_max": 45, "throttle_frac"
 
 
 class Ajustes(unittest.TestCase):
+    def test_thermald_amd_leftover(self):
+        r = verify.check_thermald(tw(thermald={"supported": False, "mode": "custom"}), {}, [])
+        self.assertEqual((r["name"], r["where"], r["status"]), ("thermald", "Ajustes", "sem_efeito"))
+        self.assertIn("não controla CPU AMD", r["observed"])
+        self.assertIsNone(verify.check_thermald(tw(thermald={"supported": False, "mode": "padrao"}), {}, []))
+
     def test_thermald_no_adaptive(self):
         ok = tw(thermald={"mode": "no-adaptive", "adaptive": False, "active": True})
         self.assertEqual(verify.check_thermald(ok, {}, [])["status"], "efetivo")

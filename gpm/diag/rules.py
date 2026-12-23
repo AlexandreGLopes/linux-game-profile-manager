@@ -194,6 +194,13 @@ def build_recommendations(events, snapshot=None, profile=None, launch=None, game
         else:
             action = ("Verifique o modo de desempenho do notebook (tecla/aplicativo do fabricante, carregador ligado) "
                       "e limite o FPS nos menus para não acumular calor.")
+        if cp.get("cpu_vendor") == "amd":
+            why = ("O FPS fica limitado pela CPU, que ficou bem abaixo do clock máximo com a GPU folgada. Em CPUs AMD "
+                   "isso costuma vir da temperatura (Tctl alto), do perfil de energia (governor ou EPP fora de "
+                   "performance) ou de limites da BIOS (PPT/Eco Mode).")
+            action = ("Confira na aba Máquina o governor e o EPP da CPU (o esperado para jogar é performance), veja a "
+                      "temperatura da CPU nesta sessão e, se a BIOS tiver Eco Mode ou limite de PPT ligado, teste sem "
+                      "ele. Também ajuda limitar o FPS nos menus.")
         recs.append({"title": f"CPU presa em ~{p50 / 1000:.1f} GHz durante o jogo (máximo da CPU: {mx / 1000:.1f} GHz), "
                               "com a GPU folgada", "why": why, "action": action})
     if pl1_low and not presa:   # nunca as duas na mesma sessão

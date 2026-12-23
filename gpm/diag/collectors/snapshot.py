@@ -77,17 +77,19 @@ def nvidia_snapshot(gpus):
     return out
 
 
-def cpu_power_snapshot(root="/sys"):
-    """Limites de potência da CPU Intel (RAPL) + estado do thermald. Só leitura."""
+def cpu_power_snapshot(root="/sys", cpuinfo="/proc/cpuinfo"):
+    """Limites de potência da CPU Intel (RAPL) + estado do thermald. Só leitura. Em CPU AMD o thermald não se
+    aplica: fica None, para as regras não deduzirem 'thermald parado'."""
+    vendor = hardware.cpu_vendor(cpuinfo)
     thermald = None
-    if shutil.which("systemctl"):
+    if vendor != "amd" and shutil.which("systemctl"):
         ativo = _run(["systemctl", "is-active", "thermald"], timeout=3).strip() == "active"
         exec_start = _run(["systemctl", "show", "thermald", "-p", "ExecStart", "--value"], timeout=3)
         thermald = {"active": ativo, "adaptive": "--adaptive" in exec_start}
     # maior entre os núcleos: em CPUs híbridas os núcleos P preferenciais vão além do cpu0
     khz = [int(v) for v in (sysinfo.read(f) for f in glob.glob(f"{root}/devices/system/cpu/cpu[0-9]*/cpufreq/cpuinfo_max_freq"))
            if v.isdigit()]
-    return {"thermald": thermald, "rapl_mmio": read_rapl("intel-rapl-mmio:0", root),
+    return {"thermald": thermald, "cpu_vendor": vendor, "rapl_mmio": read_rapl("intel-rapl-mmio:0", root),
             "rapl_msr": read_rapl("intel-rapl:0", root), "max_mhz": max(khz) // 1000 if khz else None}
 
 

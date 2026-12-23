@@ -398,6 +398,45 @@ class TweaksTabGui(unittest.TestCase):
         self.assertTrue(tab.thermald_warn.get_visible())
         self.assertNotIn("Traceback", self.env.err.getvalue())
 
+    def test_amd_without_leftover_has_no_radios(self):
+        status = fake_status()
+        status["thermald"].update(supported=False, leftover=False)
+        tab = self.build(status)
+        self.assertFalse(hasattr(tab, "radios"))
+        self.assertFalse(tab.thermald_restore_btn.get_visible())
+        tab.refresh()
+        self.assertNotIn("thermald", tab.overall_label.get_text().replace("Ajustes ativos", ""))
+        self.assertNotIn("Traceback", self.env.err.getvalue())
+
+    def test_amd_with_leftover_shows_restore_button(self):
+        status = fake_status("no-adaptive", "run")
+        status["thermald"].update(supported=False, leftover=True)
+        tab = self.build(status)
+        self.assertTrue(tab.thermald_restore_btn.get_visible())
+        self.assertIn("sem --adaptive", tab.thermald_leftover_warn.get_text())
+        tab.thermald_restore_btn.clicked()
+        self.pump(2.0, until=lambda: self.helper_calls)
+        self.assertEqual(self.helper_calls[0], ["thermald-restore"])
+        status["thermald"].update(leftover=False, mode="padrao")
+        tab.refresh()
+        self.assertFalse(tab.thermald_restore_btn.get_visible())
+        self.assertNotIn("Traceback", self.env.err.getvalue())
+
+    def test_intro_texts_follow_machine(self):
+        from gpm.tabs import tweaks_tab as t
+        self.assertTrue(t.build_intro(True, True).startswith(
+            "Ajustes do sistema (thermald, limite de potência PL1 da CPU e THP) que valem na hora, sem reiniciar. Por "
+            "padrão duram até reiniciar; marque 'manter após reiniciar' para o sistema reaplicar no boot (o PL1 vale "
+            "sempre só até reiniciar). A seção"))
+        amd = t.build_intro(False, False)
+        self.assertIn("(THP)", amd)
+        self.assertNotIn("PL1", amd)
+        self.assertIn("reaplicar no boot. A seção", amd)
+        self.assertIn("(thermald e THP)", t.build_intro(True, False))
+        self.assertEqual(t.build_persist_tip(False, False),
+                         "Vale para o botão Aplicar do THP: o sistema reaplica o ajuste no boot. As opções do segundo "
+                         "plano já são permanentes até você desmarcar.")
+
     def test_pl1_section_with_fake_rapl(self):
         status = fake_status()
         status["rapl"] = {"available": True, "domains": {"mmio": {"pl1_uw": 20000000, "max_uw": 45000000}},

@@ -43,6 +43,26 @@ class TweaksStatus(unittest.TestCase):
     def status(self, **kw):
         return tweaks.tweaks_status(run=fake_run(**kw), root=str(self.root), state_dict={})
 
+    def test_amd_without_leftover(self):
+        self.put("proc/cpuinfo", "processor\t: 0\nvendor_id\t: AuthenticAMD\n")
+        st = self.status()
+        self.assertEqual((st["thermald"]["supported"], st["thermald"]["leftover"]), (False, False))
+        self.assertEqual(tweaks.active_summary(st), [])
+
+    def test_amd_with_leftover(self):
+        self.put("proc/cpuinfo", "vendor_id\t: AuthenticAMD\n")
+        self.put("run/systemd/system/thermald.service.d/zz-gpm-tweak.conf")
+        st = self.status(execstart=PLAIN)
+        self.assertTrue(st["thermald"]["leftover"])
+        self.assertEqual(tweaks.active_summary(st),
+                         ["thermald: ajuste antigo do app sem efeito (CPU AMD; use Restaurar)"])
+
+    def test_intel_supported(self):
+        self.put("proc/cpuinfo", "vendor_id\t: GenuineIntel\n")
+        st = self.status()
+        self.assertEqual((st["thermald"]["supported"], st["thermald"]["leftover"]), (True, False))
+        self.assertTrue(self.status()["thermald"]["supported"])  # sem cpuinfo: desconhecido, suportado
+
     def test_padrao(self):
         st = self.status()
         th = st["thermald"]

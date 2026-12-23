@@ -10,6 +10,24 @@ VENDOR_LABELS = {"amd": "AMD", "nvidia": "NVIDIA", "intel": "Intel híbrido"}
 VENDOR_SHORT = {"amd": "AMD", "nvidia": "NVIDIA", "intel": "Intel"}
 
 
+def cpu_vendor(cpuinfo="/proc/cpuinfo") -> str:
+    """Fabricante da CPU pelo primeiro vendor_id: 'intel', 'amd' ou '' (desconhecido ou ilegível)."""
+    try:
+        with open(cpuinfo, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("vendor_id"):
+                    value = line.partition(":")[2].strip()
+                    return {"GenuineIntel": "intel", "AuthenticAMD": "amd"}.get(value, "")
+    except OSError:
+        pass
+    return ""
+
+
+def thermald_supported(vendor) -> bool:
+    """O thermald só funciona em CPU Intel; fabricante desconhecido mantém o comportamento padrão."""
+    return vendor != "amd"
+
+
 def gpu_driver(card, drm_root="/sys/class/drm") -> str:
     """Nome do driver do kernel da GPU (nvidia, nouveau, amdgpu, i915, xe) ou '' se desconhecido."""
     try:

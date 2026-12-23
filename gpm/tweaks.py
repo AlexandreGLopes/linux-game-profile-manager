@@ -7,6 +7,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 
 from . import background, state, sysinfo
+from .hardware import cpu_vendor, thermald_supported
 from .gpu import helper
 
 THERMALD_UNITS = ("/usr/lib/systemd/system/thermald.service", "/lib/systemd/system/thermald.service")
@@ -75,7 +76,10 @@ def custom_conf_outdated(root="/"):
 def thermald_status(run=subprocess.run, root="/"):
     installed = any(os.path.exists(_p(root, u)) for u in THERMALD_UNITS)
     out = {"installed": installed, "active": False, "enabled": "", "execstart": "", "adaptive": False,
-           "mode": "padrao", "persist": None, "custom_temp_c": _custom_temp(root), "conf_outdated": False}
+           "mode": "padrao", "persist": None, "custom_temp_c": _custom_temp(root), "conf_outdated": False,
+           "supported": thermald_supported(cpu_vendor(_p(root, "/proc/cpuinfo"))),
+           "leftover": any(os.path.exists(_p(root, d[k])) for d in (DROPIN, THERMAL_CONF) for k in d)
+           or any(_is_devnull(_p(root, MASK_LINKS[k])) for k in MASK_LINKS)}
     if not installed:
         return out
     out["active"] = _systemctl(run, "is-active", "thermald") == "active"
@@ -191,7 +195,10 @@ def active_summary(status):
     when = {"run": "até reiniciar", "etc": "permanente"}.get(th.get("persist"))
     names = {"no-adaptive": "thermald sem --adaptive", "stopped": "thermald parado",
              "custom": f"thermald limitado a {th.get('custom_temp_c') or '?'} °C"}
-    if th.get("mode") in names:
+    if th.get("supported") is False:
+        if th.get("leftover"):
+            items.append("thermald: ajuste antigo do app sem efeito (CPU AMD; use Restaurar)")
+    elif th.get("mode") in names:
         items.append(names[th["mode"]] + (f" ({when})" if when else ""))
     elif th.get("mode") == "outro":
         items.append("thermald alterado fora do app (sem --adaptive)")

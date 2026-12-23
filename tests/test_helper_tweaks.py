@@ -113,11 +113,16 @@ class Base(unittest.TestCase):
         (self.thp / "defrag").write_text("always defer defer+madvise [madvise] never\n")
         self.tmpfiles = str(self.d / "etc/tmpfiles.d/gpm-thp.conf")
         self.sc = FakeSystemctl()
+        self.cpu_intel = self.d / "cpuinfo_intel"
+        self.cpu_intel.write_text("processor\t: 0\nvendor_id\t: GenuineIntel\n")
+        self.cpu_amd = self.d / "cpuinfo_amd"
+        self.cpu_amd.write_text("processor\t: 0\nvendor_id\t: AuthenticAMD\n")
 
     def th(self, units=True, **over):
         kw = dict(systemctl="/fake/systemctl", dropin=self.dropin, thermal_conf=self.conf, run=self.sc)
-        if units:   # só o thermald-mode lê a unidade original
+        if units:   # só o thermald-mode lê a unidade original (e confere o fabricante da CPU)
             kw["units"] = ("/nao/existe", str(self.unit))
+            kw["cpuinfo"] = str(self.cpu_intel)
         kw.update(over)
         return kw
 
@@ -140,6 +145,25 @@ class ThermaldMode(Base):
         self.assertIn("ExecStart=\nExecStart=/usr/sbin/thermald --systemd --dbus-enable\n", text)
         self.assertFalse(os.path.exists(self.dropin["etc"]))
         self.assertEqual(os.stat(self.dropin["run"]).st_mode & 0o777, 0o644)
+
+    def test_amd_refuses_exit_3_and_touches_nothing(self):
+        rc, err = self.call(self.h.cmd_thermald_mode, ["no-adaptive", "run"], **self.th(cpuinfo=str(self.cpu_amd)))
+        self.assertEqual(rc, 3)
+        self.assertIn("thermald não controla CPU AMD", err)
+        self.assertEqual(self.sc.calls, [])
+        self.assertFalse(os.path.exists(self.dropin["run"]))
+        self.assertFalse(os.path.exists(self.conf["run"]))
+
+    def test_missing_cpuinfo_is_not_amd(self):
+        rc, _ = self.call(self.h.cmd_thermald_mode, ["no-adaptive", "run"], **self.th(cpuinfo="/nao/existe"))
+        self.assertEqual(rc, 0)
+
+    def test_restore_not_blocked_on_amd(self):
+        Path(self.dropin["run"]).parent.mkdir(parents=True)
+        Path(self.dropin["run"]).write_text("[Service]\n")
+        rc, _ = self.call(self.h.cmd_thermald_restore, [], **self.th(units=False))
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(self.dropin["run"]))
 
     def test_custom_writes_xml_and_etc_dropin(self):
         rc, _ = self.call(self.h.cmd_thermald_mode, ["custom", "etc", "85"], **self.th())

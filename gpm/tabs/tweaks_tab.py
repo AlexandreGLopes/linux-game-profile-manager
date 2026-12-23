@@ -14,10 +14,35 @@ from .. import background, state, tweaks
 from ..gpu import helper
 from ..ui.widgets import hbox, info_label, output_paned, section, vbox
 
-INTRO = ("Ajustes do sistema (thermald, limite de potência PL1 da CPU e THP) que valem na hora, sem reiniciar. Por "
-         "padrão duram até reiniciar; marque 'manter após reiniciar' para o sistema reaplicar no boot (o PL1 vale "
-         "sempre só até reiniciar). A seção 'Segundo plano' mexe só no seu usuário (sem senha) e já é permanente até "
-         "você desmarcar. 'Restaurar tudo' desfaz tudo o que esta aba mudou.")
+THERMALD_AMD_TEXT = ("O thermald só controla CPUs Intel. Nesta CPU AMD ele sai logo depois de iniciar, e nenhum modo "
+                     "teria efeito. A proteção térmica da CPU é feita pelo próprio processador e pelo firmware.")
+THERMALD_LEFTOVER_WARN = "Há um ajuste antigo do thermald feito pelo app (modo: {modo})."
+
+
+def _join_pt(items):
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " e " + items[-1]
+
+
+def build_intro(thermald, pl1):
+    """Intro da aba só com o que existe na máquina (thermald instalado e suportado, PL1 exposto, THP sempre)."""
+    items = (["thermald"] if thermald else []) + (["limite de potência PL1 da CPU"] if pl1 else []) + ["THP"]
+    boot = "marque 'manter após reiniciar' para o sistema reaplicar no boot"
+    if pl1:
+        boot += " (o PL1 vale sempre só até reiniciar)"
+    return (f"Ajustes do sistema ({_join_pt(items)}) que valem na hora, sem reiniciar. Por padrão duram até "
+            f"reiniciar; {boot}. A seção 'Segundo plano' mexe só no seu usuário (sem senha) e já é permanente até "
+            "você desmarcar. 'Restaurar tudo' desfaz tudo o que esta aba mudou.")
+
+
+def build_persist_tip(thermald, pl1):
+    """Tooltip de 'Manter após reiniciar', só com os botões Aplicar que existem na máquina."""
+    botoes = "do thermald e do THP" if thermald else "do THP"
+    plural = "os botões Aplicar" if thermald else "o botão Aplicar"
+    return (f"Vale para {plural} {botoes}: o sistema reaplica o ajuste no boot. "
+            + ("O PL1 vale sempre até reiniciar. " if pl1 else "")
+            + "As opções do segundo plano já são permanentes até você desmarcar.")
+
+
 NO_HELPER_TIP = "Rode o install.sh (helper root não instalado)."
 OUTDATED_WARN = ("O meio-termo foi aplicado com uma versão antiga que não funcionava. Clique em Aplicar de novo.")
 OUTRO_WARN = "O thermald foi alterado fora do app (sem --adaptive). 'Restaurar' remove só o que o app criou."
@@ -94,10 +119,14 @@ class TweaksTab:
         box = vbox(10)
         content_scroll.add(box)
 
-        box.pack_start(info_label(INTRO), False, False, 0)
+        th0 = self.status["thermald"]
+        self.thermald_supported = th0.get("supported", True)
+        self.pl1_available = bool((self.status.get("rapl") or {}).get("available"))
+        thermald_shown = self.thermald_supported and th0["installed"]
+        box.pack_start(info_label(build_intro(thermald_shown, self.pl1_available)), False, False, 0)
         row = hbox(8)
         self.persist_check = Gtk.CheckButton(label="Manter após reiniciar")
-        self.persist_check.set_tooltip_text("Vale para os botões Aplicar do thermald e do THP: o sistema reaplica o ajuste no boot. O PL1 vale sempre até reiniciar. As opções do segundo plano já são permanentes até você desmarcar.")
+        self.persist_check.set_tooltip_text(build_persist_tip(thermald_shown, self.pl1_available))
         self.restore_all_btn = Gtk.Button(label="Restaurar tudo")
         self.restore_all_btn.connect("clicked", self.on_restore_all)
         row.pack_start(self.persist_check, False, False, 0)
@@ -117,9 +146,9 @@ class TweaksTab:
         self.thermald_box = vbox(6)
         self.thermald_box.set_border_width(8)
         self._build_thermald()
-        box.pack_start(section("thermald (controle térmico da CPU)", self.thermald_box, expanded=True)[0], False, False, 0)
+        box.pack_start(section("thermald (controle térmico da CPU)", self.thermald_box,
+                               expanded=self.thermald_supported)[0], False, False, 0)
 
-        self.pl1_available = bool((self.status.get("rapl") or {}).get("available"))
         if self.pl1_available:
             self.pl1_box = vbox(6)
             self.pl1_box.set_border_width(8)
@@ -157,8 +186,25 @@ class TweaksTab:
         self.output.get_buffer().set_text(text)
 
     # ------------------------------------------------------------ construção
+    def _build_thermald_unsupported(self):
+        """CPU AMD: só explica o motivo e, se sobrou ajuste do app, oferece restaurar."""
+        self.thermald_box.pack_start(info_label(THERMALD_AMD_TEXT), False, False, 0)
+        self.thermald_leftover_warn = Gtk.Label(xalign=0)
+        self.thermald_leftover_warn.set_line_wrap(True)
+        self.thermald_leftover_warn.set_no_show_all(True)
+        self.thermald_restore_btn = Gtk.Button(label="Restaurar thermald")
+        self.thermald_restore_btn.set_no_show_all(True)
+        self.thermald_restore_btn.connect("clicked", self.on_thermald_restore_leftover)
+        self.thermald_box.pack_start(self.thermald_leftover_warn, False, False, 0)
+        row = hbox(8)
+        row.pack_start(self.thermald_restore_btn, False, False, 0)
+        self.thermald_box.pack_start(row, False, False, 0)
+
     def _build_thermald(self):
         self.thermald_installed = self.status["thermald"]["installed"]
+        if not self.thermald_supported:
+            self._build_thermald_unsupported()
+            return
         if not self.thermald_installed:
             self.thermald_box.pack_start(info_label("thermald não instalado."), False, False, 0)
             return
@@ -351,7 +397,16 @@ class TweaksTab:
             title + "\n".join("• " + GLib.markup_escape_text(i) for i in items) if items
             else title + "<i>Nenhum ajuste ativo</i>")
         th = st["thermald"]
-        if self.thermald_installed and th["installed"]:
+        if not self.thermald_supported:
+            left = bool(th.get("leftover"))
+            if left:
+                label = GLib.markup_escape_text(tweaks.MODE_LABELS.get(th["mode"], th["mode"]))
+                self.thermald_leftover_warn.set_markup(
+                    '<span foreground="#b36b00">'
+                    + THERMALD_LEFTOVER_WARN.format(modo=label) + "</span>")
+            self.thermald_leftover_warn.set_visible(left)
+            self.thermald_restore_btn.set_visible(left)
+        elif self.thermald_installed and th["installed"]:
             mode = th["mode"]
             where = {"run": " · até reiniciar", "etc": " · permanente"}.get(th["persist"], "")
             self.thermald_state.set_text(
@@ -393,7 +448,9 @@ class TweaksTab:
         sens = ok and not self._busy
         has_orig = tweaks.thp_original(state.load()) is not None
         buttons = [self.restore_all_btn, self.thp_apply, self.thp_restore]
-        if self.thermald_installed:
+        if not self.thermald_supported:
+            buttons.append(self.thermald_restore_btn)
+        elif self.thermald_installed:
             buttons.append(self.thermald_apply)
         for b in buttons:
             b.set_sensitive(sens)
@@ -443,6 +500,9 @@ class TweaksTab:
 
     def _selected_mode(self):
         return next(k for k, r in self.radios.items() if r.get_active())
+
+    def on_thermald_restore_leftover(self, *_):
+        self._run("thermald-restore", tweaks.thermald_restore, "Ajuste antigo do thermald removido.")
 
     def on_thermald_apply(self, *_):
         mode, persist = self._selected_mode(), self._persist()

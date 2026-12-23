@@ -39,6 +39,7 @@ PROC_NVIDIA = "/proc/driver/nvidia/version"
 SYSTEMCTL_PATHS = ("/usr/bin/systemctl", "/bin/systemctl")
 DROPIN = {"run": "/run/systemd/system/thermald.service.d/zz-gpm-tweak.conf",
           "etc": "/etc/systemd/system/thermald.service.d/zz-gpm-tweak.conf"}
+CPUINFO = "/proc/cpuinfo"
 RAPL_MMIO = "/sys/class/powercap/intel-rapl-mmio:0"
 THERMAL_CONF = {"run": "/run/gpm/thermal-conf.xml", "etc": "/etc/gpm/thermal-conf.xml"}
 THERMALD_UNITS = ("/usr/lib/systemd/system/thermald.service", "/lib/systemd/system/thermald.service")
@@ -582,12 +583,26 @@ def _finish(rc, msg):
     return fail(rc, msg) if rc != 0 else 0
 
 
+def _cpu_is_amd(cpuinfo=CPUINFO):
+    """True só se o primeiro vendor_id for AuthenticAMD (o thermald não funciona em AMD). Ilegível = não AMD."""
+    try:
+        with open(cpuinfo, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("vendor_id"):
+                    return line.partition(":")[2].strip() == "AuthenticAMD"
+    except OSError:
+        pass
+    return False
+
+
 def cmd_thermald_mode(args, systemctl=None, dropin=DROPIN, thermal_conf=THERMAL_CONF, units=THERMALD_UNITS,
-                      run=subprocess.run):
+                      run=subprocess.run, cpuinfo=CPUINFO):
     try:
         mode, persist, temp_c = validate_thermald_mode(args)
     except ValueError as exc:
         return fail(2, str(exc))
+    if _cpu_is_amd(cpuinfo):
+        return fail(3, "thermald não controla CPU AMD")
     systemctl = systemctl or _systemctl_path()
     if not systemctl:
         return fail(4, "systemctl não encontrado")

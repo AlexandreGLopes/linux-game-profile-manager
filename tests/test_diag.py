@@ -1,3 +1,4 @@
+import os
 import json
 import sys
 import tempfile
@@ -642,11 +643,28 @@ class CpuPowerSnapshotTest(unittest.TestCase):
 
             with mock.patch.object(snapshot.shutil, "which", return_value="/bin/systemctl"), \
                     mock.patch.object(snapshot, "_run", fake_run):
-                cp = snapshot.cpu_power_snapshot(tmp)
+                cp = snapshot.cpu_power_snapshot(tmp, cpuinfo=self._cpuinfo(tmp, "GenuineIntel"))
         self.assertEqual(cp["thermald"], {"active": True, "adaptive": True})
+        self.assertEqual(cp["cpu_vendor"], "intel")
         self.assertEqual(cp["rapl_mmio"], {"pl1_w": 45.0, "pl2_w": 64.0})
         self.assertIsNone(cp["rapl_msr"])
         self.assertEqual(cp["max_mhz"], 4900)
+
+    @staticmethod
+    def _cpuinfo(tmp, vendor):
+        path = os.path.join(tmp, "cpuinfo")
+        with open(path, "w") as fh:
+            fh.write(f"processor\t: 0\nvendor_id\t: {vendor}\n")
+        return path
+
+    def test_amd_has_no_thermald_and_no_systemctl_call(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(snapshot.shutil, "which", return_value="/bin/systemctl"), \
+                mock.patch.object(snapshot, "_run", side_effect=AssertionError("systemctl chamado")):
+            cp = snapshot.cpu_power_snapshot(tmp, cpuinfo=self._cpuinfo(tmp, "AuthenticAMD"))
+        self.assertIsNone(cp["thermald"])
+        self.assertEqual(cp["cpu_vendor"], "amd")
 
     def test_no_systemctl(self):
         from unittest import mock
@@ -785,6 +803,19 @@ class Pl1LimitTest(unittest.TestCase):
         from gpm.diag import rules
         cf = {"gameplay_max_mhz_p50": 2100 if stuck else 4500, "max_mhz": 4900, "gpu_busy_p50": 64}
         return rules.build_recommendations([], {"cpu_power": cp}, cpu_freq=cf)
+
+    def test_stuck_rule_amd(self):
+        recs = self._recs({"cpu_vendor": "amd", "thermald": None})
+        self.assertEqual(len(recs), 1)
+        self.assertIn("Tctl", recs[0]["why"])
+        self.assertNotIn("thermald", recs[0]["why"])
+        self.assertNotIn("notebook", recs[0]["why"])
+        self.assertIn("EPP", recs[0]["action"])
+
+    def test_stuck_rule_without_vendor_keeps_text(self):
+        recs = self._recs({"thermald": None})
+        self.assertIn("notebook", recs[0]["why"])
+        self.assertNotIn("Tctl", recs[0]["why"])
 
     def test_stuck_rule_with_low_pl1(self):
         recs = self._recs(self._cp((20.0, 45.0), (55.0, 45.0), {"active": True, "adaptive": True}))

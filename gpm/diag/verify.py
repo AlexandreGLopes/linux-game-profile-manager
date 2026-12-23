@@ -29,6 +29,9 @@ def check_thermald(snap_start, stats, events):
     if mode in (None, "padrao"):
         return None
     where = "Ajustes"
+    if th.get("supported") is False:   # CPU AMD: resto de ajuste antigo, que o thermald nunca aplicou
+        return _item("thermald", where, "sem ajuste do thermald (CPU AMD)",
+                     "ajuste antigo do app presente, sem efeito: o thermald não controla CPU AMD", "sem_efeito")
     if mode == "no-adaptive":
         ok = not th.get("adaptive") and bool(th.get("active"))
         obs = ("sem --adaptive, thermald ativo" if ok else
