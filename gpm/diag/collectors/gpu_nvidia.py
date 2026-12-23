@@ -101,6 +101,9 @@ class GpuNvidiaCollector(Collector):
         hot = temp is not None and temp > self.th.nvidia_temp_c
         if hot:
             self.warn("temp", f"GPU quente: {temp:.0f}°C{why}", {"kind": "temp"})
+        elif working and set(reasons) & nvidia.THERMAL_REASONS and temp is not None and temp < 75:
+            self.warn("temp", f"GPU limitada pelo térmico do notebook (GPU a {temp:.0f}°C: o limite vem da "
+                              f"refrigeração compartilhada com a CPU)", {"kind": "temp_shared"})
         elif working and set(reasons) & nvidia.THERMAL_REASONS:
             at = f" a {temp:.0f}°C" if temp is not None else ""
             self.warn("temp", f"GPU limitada por temperatura{at}{why}", {"kind": "temp"})

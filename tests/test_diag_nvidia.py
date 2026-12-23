@@ -99,11 +99,21 @@ class GpuNvidiaCollectorTest(unittest.TestCase):
         c.tick()
         self.assertEqual(warns(s)[0]["data"]["kind"], "powercap")
 
+    def test_thermal_reason_with_cool_gpu_is_shared(self):
+        s, c = make([line(clocks_event_reasons__active="0x0000000000000040", temperature__gpu=55, utilization__gpu=95)])
+        c.tick()
+        w = warns(s)[0]
+        self.assertEqual(w["data"]["kind"], "temp_shared")
+        self.assertIn("GPU limitada pelo térmico do notebook (GPU a 55°C", w["msg"])
+        s, c = make([line(clocks_event_reasons__active="0x0000000000000040", temperature__gpu=85, utilization__gpu=95)])
+        c.tick()
+        self.assertIn("limitada por temperatura a 85°C", warns(s)[0]["msg"])
+
     def test_temp_by_reason_and_by_value(self):
-        s, c = make([line(clocks_event_reasons__active="0x0000000000000040", temperature__gpu=70, utilization__gpu=95)])
+        s, c = make([line(clocks_event_reasons__active="0x0000000000000040", temperature__gpu=80, utilization__gpu=95)])
         c.tick()
         self.assertEqual(warns(s)[0]["data"]["kind"], "temp")
-        self.assertIn("limitada por temperatura a 70°C", warns(s)[0]["msg"])  # 70°C não é "quente"
+        self.assertIn("limitada por temperatura a 80°C", warns(s)[0]["msg"])  # 80°C não é "quente"
         s, c = make([line(temperature__gpu=88)])
         c.tick()
         self.assertIn("88", warns(s)[0]["msg"])

@@ -1,6 +1,8 @@
 """Heurísticas -> recomendações em português (puro, testável)."""
 from collections import Counter
 
+from . import launch as launch_mod
+
 # processos da sessão gráfica: não faz sentido recomendar "feche o Xorg"
 SYSTEM_PROCS = {"Xorg", "Xwayland", "gnome-shell", "kwin_x11", "kwin_wayland", "plasmashell", "pipewire",
                 "pipewire-pulse", "wireplumber", "pulseaudio", "systemd", "kworker", "irq", "nvidia-smi"}
@@ -31,6 +33,20 @@ PL1_ACTION = ("Na aba Ajustes, use 'PL1 no máximo' (vale até reiniciar) e comp
               "cair sozinho, verifique o modo de desempenho do notebook (tecla ou aplicativo do fabricante) e desligue "
               "o notebook por completo, com o carregador ligado, antes de ligar de novo.")
 PL1_ADAPTIVE = " O thermald --adaptive também pode baixar o PL1: prefira o modo sem --adaptive."
+
+
+def _fps_limit_ativo(launch, profile):
+    """Limite de FPS efetivo (> 0) ou None: do MANGOHUD_CONFIG do jogo; sem launch, do perfil."""
+    if launch is not None and launch.get("env") is not None:
+        lim = launch_mod.mangohud_fps_limit(launch["env"])
+    elif profile.get("fps_limit_enabled"):
+        try:
+            lim = float(profile.get("fps_limit"))
+        except (TypeError, ValueError):
+            lim = None
+    else:
+        lim = None
+    return lim if lim and lim > 0 else None
 
 
 def build_recommendations(events, snapshot=None, profile=None, launch=None, game_names=None, cpu_freq=None,
@@ -169,19 +185,55 @@ def build_recommendations(events, snapshot=None, profile=None, launch=None, game
                               f"de {pl1['max_w']:.0f} W)",
                      "why": "Com o PL1 baixo a CPU não sustenta clock alto em carga, e jogos limitados pela CPU perdem FPS.",
                      "action": pl1_action})
+    tw_th = (snapshot.get("tweaks") or {}).get("thermald")
+    if tw_th is not None:
+        th_mode = tw_th.get("mode")
+    elif td.get("active") is False:
+        th_mode = "stopped"
+    elif td.get("active") and td.get("adaptive") is False:
+        th_mode = "no-adaptive"
+    else:
+        th_mode = None
+    meio_termo_falhou = False
+    if cpu_thermal and tw_th and tw_th.get("mode") == "custom" and tw_th.get("custom_temp_c"):
+        alvo = tw_th["custom_temp_c"]
+        t50 = cpu_thermal["pkg_temp_p50"]
+        if t50 > alvo + 3 and not any(e["data"].get("kind") == "pl1" for e in warns) \
+                and cpu_thermal.get("pl1_min") is not None and cpu_thermal.get("pl1_min") == cpu_thermal.get("pl1_max"):
+            meio_termo_falhou = True
+            recs.append({"title": f"O meio-termo do thermald não agiu (alvo {alvo} °C, mediana {t50:.0f} °C)",
+                         "why": "A CPU passou do alvo e o thermald não reduziu o limite de potência nem a frequência.",
+                         "action": "Na aba Ajustes, aplique o meio-termo de novo. Se continuar, rode o thermald com log "
+                                   "detalhado (sudo systemctl stop thermald; sudo /usr/sbin/thermald --no-daemon "
+                                   "--loglevel=debug --config-file=/run/gpm/thermal-conf.xml) durante o jogo e verifique "
+                                   "se algum cooling device é acionado."})
     if cpu_thermal and cpu_thermal["throttle_frac"] >= 0.5 and cpu_thermal["pkg_temp_p50"] >= 88:
         t50, frac = cpu_thermal["pkg_temp_p50"], cpu_thermal["throttle_frac"]
         why = ("A CPU passou boa parte do tempo se limitando pela temperatura (PROCHOT). O hardware se protege sozinho "
                "e isso não danifica a CPU no curto prazo, mas o clock oscila e o notebook trabalha no limite.")
-        if (cp.get("thermald") or {}).get("active") is False:
+        if th_mode == "stopped":
             why += " O thermald estava parado nesta sessão."
+        fps_lim = _fps_limit_ativo(launch, profile)
+        if fps_lim:
+            n = int(fps_lim)
+            partes = [f"O FPS já está limitado a {n}. Para aquecer menos, teste um limite menor (por exemplo, {n - 10})."]
+        else:
+            partes = ["Limite o FPS (aba Steam → MangoHud → Limitador), principalmente nos menus, onde o jogo roda "
+                      "muito acima do necessário."]
+        if th_mode == "stopped":
+            partes.append("O thermald estava parado: use o modo sem --adaptive ou o meio-termo na aba Ajustes em vez de "
+                          "pará-lo.")
+        elif th_mode == "no-adaptive":
+            partes.append("Para segurar a temperatura sem perder muito desempenho, teste o meio-termo na aba Ajustes "
+                          "(por exemplo, 85 °C).")
+        elif th_mode == "custom" and not meio_termo_falhou:
+            alvo = (tw_th or {}).get("custom_temp_c")
+            if alvo:
+                partes.append(f"O meio-termo estava em {alvo} °C; para menos calor, baixe o alvo.")
+        partes.append("Melhore a refrigeração (notebook elevado ou base com ventoinha).")
         recs.append({"title": f"CPU no limite térmico durante a sessão (mediana {t50:.0f}°C, "
                               f"limitação térmica em {frac * 100:.0f}% do tempo)",
-                     "why": why,
-                     "action": "Limite o FPS (aba Steam → MangoHud → Limitador), principalmente nos menus, onde o jogo roda "
-                               "muito acima do necessário. Melhore a refrigeração (notebook elevado ou base com ventoinha). "
-                               "Se o thermald foi parado para ganhar desempenho, considere usá-lo sem o modo --adaptive "
-                               "em vez de pará-lo."})
+                     "why": why, "action": " ".join(partes)})
     if any(e["src"] == "kernel" and "split lock" in e["msg"].lower() for e in events):
         recs.append({"title": "Split lock detectado no kernel",
                      "why": "O kernel penaliza (trava) processos que fazem split locks, comum em jogos Windows/Proton.",

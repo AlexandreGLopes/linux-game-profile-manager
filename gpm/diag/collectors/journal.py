@@ -10,6 +10,10 @@ KEYWORDS = re.compile(r"amdgpu|\bring\b|timeout|\breset\b|page fault|\bAER\b|spl
                       re.I)
 
 
+# processos que só geram ruído no journal (ex.: perfil PPPoE do NetworkManager tentando conectar)
+NOISE_IDENTS = {"pppd"}
+
+
 def message_of(entry):
     msg = entry.get("MESSAGE", "")
     if isinstance(msg, list):
@@ -28,6 +32,8 @@ def classify(entry, kernel_stream):
         return msg if KEYWORDS.search(msg) else None
     if ident == "kernel":
         return None  # já coberto pelo stream -k
+    if ident in NOISE_IDENTS:
+        return None
     if ident == "gnome-shell" or KEYWORDS.search(msg):
         return f"{ident}: {msg}"
     return None

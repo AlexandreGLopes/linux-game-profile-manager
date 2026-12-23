@@ -59,6 +59,19 @@ def _custom_temp(root):
     return None
 
 
+def custom_conf_outdated(root="/"):
+    """True se o thermal-conf.xml do meio-termo foi gerado por versão antiga (Preference PERFORMANCE, que não agia)."""
+    for key in ("etc", "run"):
+        path = _p(root, THERMAL_CONF[key])
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    return "<Preference>PERFORMANCE</Preference>" in fh.read()
+            except OSError:
+                return False
+    return False
+
+
 def thermald_status(run=subprocess.run, root="/"):
     installed = any(os.path.exists(_p(root, u)) for u in THERMALD_UNITS)
     out = {"installed": installed, "active": False, "enabled": "", "execstart": "", "adaptive": False,

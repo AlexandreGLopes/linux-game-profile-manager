@@ -73,6 +73,20 @@ class Pure(unittest.TestCase):
         self.assertIn("<Temperature>85000</Temperature>", self.h.thermal_conf_xml(85))
         self.assertEqual(ET.fromstring(self.h.thermal_conf_xml(60)).find(".//Temperature").text, "60000")
 
+    def test_thermal_conf_xml_quiet_and_devices(self):
+        xml = self.h.thermal_conf_xml(85, True)
+        self.assertIn("<Preference>QUIET</Preference>", xml)
+        self.assertNotIn("PERFORMANCE", xml)
+        root = ET.fromstring(xml)
+        self.assertEqual([n.text for n in root.findall(".//CoolingDevice/type")],
+                         ["rapl_controller_mmio", "rapl_controller", "intel_pstate"])
+        self.assertEqual([n.text for n in root.findall(".//CoolingDevice/index")], ["1", "2", "3"])
+        self.assertEqual(root.find(".//TripPoint/Hyst").text, "3000")
+        self.assertEqual({n.text for n in root.findall(".//SamplingPeriod")}, {"3"})
+        sem = ET.fromstring(self.h.thermal_conf_xml(85, False))
+        self.assertEqual([n.text for n in sem.findall(".//CoolingDevice/type")], ["rapl_controller", "intel_pstate"])
+        self.assertNotIn("mmio", self.h.thermal_conf_xml(85))
+
     def test_tmpfiles_text(self):
         text = self.h.tmpfiles_text("-", "defer")
         lines = [ln for ln in text.splitlines() if not ln.startswith("#")]

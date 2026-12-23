@@ -39,6 +39,7 @@ PROC_NVIDIA = "/proc/driver/nvidia/version"
 SYSTEMCTL_PATHS = ("/usr/bin/systemctl", "/bin/systemctl")
 DROPIN = {"run": "/run/systemd/system/thermald.service.d/zz-gpm-tweak.conf",
           "etc": "/etc/systemd/system/thermald.service.d/zz-gpm-tweak.conf"}
+RAPL_MMIO = "/sys/class/powercap/intel-rapl-mmio:0"
 THERMAL_CONF = {"run": "/run/gpm/thermal-conf.xml", "etc": "/etc/gpm/thermal-conf.xml"}
 THERMALD_UNITS = ("/usr/lib/systemd/system/thermald.service", "/lib/systemd/system/thermald.service")
 THP = "/sys/kernel/mm/transparent_hugepage"
@@ -247,14 +248,30 @@ def dropin_text(tokens):
             "[Service]\nExecStart=\nExecStart=" + " ".join(shlex.quote(t) for t in tokens) + "\n")
 
 
-def thermal_conf_xml(temp_c):
+def thermal_conf_xml(temp_c, mmio_present=False):
+    """XML do meio-termo. QUIET: o thermald só usa cooling devices passivos (PERFORMANCE só escolhe ativos, e
+    nenhum RAPL/intel_pstate era acionado). O RAPL MMIO (que costuma ter o menor PL1) vem primeiro, se existir."""
+    devices = []
+    if mmio_present:
+        devices.append(("rapl_controller_mmio", 100))
+    devices += [("rapl_controller", 100), ("intel_pstate", 50)]
+    cooling = "".join(f"""            <CoolingDevice>
+              <index>{i}</index>
+              <type>{name}</type>
+              <influence>{influence}</influence>
+              <SamplingPeriod>3</SamplingPeriod>
+            </CoolingDevice>
+""" for i, (name, influence) in enumerate(devices, 1))
+    # A tag <Hyst> NÃO está confirmada no manual do thermald. A confirmação é o próximo log de debug mostrar
+    # 'hyst:3000' na linha 'index 0: type:passive temp:... hyst:...'. Se não for reconhecida, o efeito é nulo
+    # (o padrão já é 0).
     return f"""<?xml version="1.0"?>
 <!-- Criado pelo Game Profile Manager (aba Ajustes). -->
 <ThermalConfiguration>
   <Platform>
     <Name>Game Profile Manager</Name>
     <ProductName>*</ProductName>
-    <Preference>PERFORMANCE</Preference>
+    <Preference>QUIET</Preference>
     <ThermalZones>
       <ThermalZone>
         <Type>cpu</Type>
@@ -262,21 +279,10 @@ def thermal_conf_xml(temp_c):
           <TripPoint>
             <SensorType>x86_pkg_temp</SensorType>
             <Temperature>{int(temp_c) * 1000}</Temperature>
+            <Hyst>3000</Hyst>
             <type>passive</type>
             <ControlType>SEQUENTIAL</ControlType>
-            <CoolingDevice>
-              <index>1</index>
-              <type>rapl_controller</type>
-              <influence>100</influence>
-              <SamplingPeriod>5</SamplingPeriod>
-            </CoolingDevice>
-            <CoolingDevice>
-              <index>2</index>
-              <type>intel_pstate</type>
-              <influence>50</influence>
-              <SamplingPeriod>5</SamplingPeriod>
-            </CoolingDevice>
-          </TripPoint>
+{cooling}          </TripPoint>
         </TripPoints>
       </ThermalZone>
     </ThermalZones>
@@ -412,7 +418,7 @@ def _thermald_mode(mode, persist, temp_c, systemctl, dropin, thermal_conf, units
         conf = None
         if mode == "custom":
             conf = thermal_conf[persist]
-            _write_file(conf, thermal_conf_xml(temp_c))
+            _write_file(conf, thermal_conf_xml(temp_c, os.path.isdir(RAPL_MMIO)))
         _write_file(dropin[persist], dropin_text(execstart_for(mode, base, conf)))
     except OSError as exc:
         return 4, f"falha ao gravar: {exc}"

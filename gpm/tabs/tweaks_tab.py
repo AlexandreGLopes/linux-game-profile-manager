@@ -19,6 +19,7 @@ INTRO = ("Ajustes do sistema (thermald, limite de potência PL1 da CPU e THP) qu
          "sempre só até reiniciar). A seção 'Segundo plano' mexe só no seu usuário (sem senha) e já é permanente até "
          "você desmarcar. 'Restaurar tudo' desfaz tudo o que esta aba mudou.")
 NO_HELPER_TIP = "Rode o install.sh (helper root não instalado)."
+OUTDATED_WARN = ("O meio-termo foi aplicado com uma versão antiga que não funcionava. Clique em Aplicar de novo.")
 OUTRO_WARN = "O thermald foi alterado fora do app (sem --adaptive). 'Restaurar' remove só o que o app criou."
 PL1_TEXT = ("O PL1 é a potência que a CPU pode sustentar por tempo longo. Alguns notebooks voltam do boot com o PL1 "
             "abaixo do máximo (modo econômico do firmware), e a CPU fica presa em clock baixo mesmo fria. Subir até o "
@@ -166,7 +167,12 @@ class TweaksTab:
         self.thermald_warn.set_line_wrap(True)
         self.thermald_warn.set_markup(f'<span foreground="#b36b00">{OUTRO_WARN}</span>')
         self.thermald_warn.set_no_show_all(True)
+        self.thermald_outdated = Gtk.Label(xalign=0)
+        self.thermald_outdated.set_line_wrap(True)
+        self.thermald_outdated.set_markup(f'<span foreground="#b36b00">{OUTDATED_WARN}</span>')
+        self.thermald_outdated.set_no_show_all(True)
         self.thermald_box.pack_start(self.thermald_state, False, False, 0)
+        self.thermald_box.pack_start(self.thermald_outdated, False, False, 0)
         self.thermald_box.pack_start(self.thermald_warn, False, False, 0)
 
         self.radios = {}
@@ -342,6 +348,7 @@ class TweaksTab:
             if mode == "custom" and th["custom_temp_c"]:
                 self.temp_spin.set_value(th["custom_temp_c"])
             self.thermald_warn.set_visible(mode == "outro")
+            self.thermald_outdated.set_visible(mode == "custom" and tweaks.custom_conf_outdated())
         if self.pl1_available:
             rapl = st.get("rapl") or {}
             if rapl.get("effective_w") is not None:

@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from gpm.diag.collectors import journal, processes, snapshot, system  # noqa: E402
 from gpm.diag.collectors import frames  # noqa: E402
-from gpm.diag import frametimes  # noqa: E402
+from gpm.diag import frametimes, report, rules  # noqa: E402
 from gpm.diag.config import Thresholds  # noqa: E402
 from gpm.diag.collectors.base import Collector  # noqa: E402
 from gpm.diag.session import Session  # noqa: E402
@@ -47,6 +47,8 @@ class Parsers(unittest.TestCase):
         self.assertIsNone(journal.classify({"MESSAGE": "usb 1-1: new device"}, True))
         self.assertIn("gnome-shell", journal.classify({"MESSAGE": "meh", "SYSLOG_IDENTIFIER": "gnome-shell"}, False))
         self.assertIsNone(journal.classify({"MESSAGE": "amdgpu x", "SYSLOG_IDENTIFIER": "kernel"}, False))
+        self.assertIsNone(journal.classify({"MESSAGE": "Timeout waiting for PADO packets", "SYSLOG_IDENTIFIER": "pppd"}, False))
+        self.assertIsNone(journal.classify({"MESSAGE": "Timeout x", "_COMM": "pppd"}, False))
         self.assertIn("é", journal.classify({"MESSAGE": list("amdgpu é".encode())}, True))
 
     def test_snapshot_warnings(self):
@@ -876,3 +878,94 @@ class CpuThermalRuleTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _warn(kind=None, msg="aviso"):
+    return {"level": "warn", "src": "cpu", "msg": msg, "data": {"kind": kind} if kind else {}}
+
+
+class MeioTermo(unittest.TestCase):
+    SNAP = {"tweaks": {"thermald": {"mode": "custom", "custom_temp_c": 85}}}
+
+    def thermal(self, **kw):
+        base = {"pkg_temp_p50": 89, "throttle_frac": 0.0, "samples": 100, "pl1_min": 45.0, "pl1_max": 45.0}
+        base.update(kw)
+        return base
+
+    def recs(self, thermal, events=(), snap=None, **kw):
+        return rules.build_recommendations(list(events), snap or self.SNAP, cpu_thermal=thermal, **kw)
+
+    def titles(self, recs):
+        return [r["title"] for r in recs]
+
+    def test_fires(self):
+        recs = self.recs(self.thermal())
+        self.assertEqual(self.titles(recs), ["O meio-termo do thermald não agiu (alvo 85 °C, mediana 89 °C)"])
+
+    def test_not_with_pl1_warning(self):
+        self.assertEqual(self.recs(self.thermal(), [_warn("pl1")]), [])
+
+    def test_not_below_target_plus_3(self):
+        self.assertEqual(self.recs(self.thermal(pkg_temp_p50=88)), [])
+
+    def test_not_when_pl1_varied(self):
+        self.assertEqual(self.recs(self.thermal(pl1_min=35.0)), [])
+
+    def test_not_other_mode(self):
+        snap = {"tweaks": {"thermald": {"mode": "no-adaptive", "custom_temp_c": None}}}
+        self.assertEqual(self.recs(self.thermal(), snap=snap), [])
+
+    def limit(self, thermal_kw=None, snap=None, **kw):
+        t = self.thermal(throttle_frac=0.8, pkg_temp_p50=92, **(thermal_kw or {}))
+        recs = self.recs(t, snap=snap, **kw)
+        return next(r for r in recs if r["title"].startswith("CPU no limite térmico"))
+
+    def snap(self, mode, temp=None):
+        return {"tweaks": {"thermald": {"mode": mode, "custom_temp_c": temp}}}
+
+    def test_thermal_modes(self):
+        a = self.limit(snap=self.snap("stopped"))
+        self.assertIn("O thermald estava parado: use", a["action"])
+        self.assertIn("O thermald estava parado nesta sessão.", a["why"])
+        a = self.limit(snap=self.snap("no-adaptive"))
+        self.assertIn("teste o meio-termo na aba Ajustes (por exemplo, 85 °C)", a["action"])
+        self.assertNotIn("parado nesta sessão", a["why"])
+        a = self.limit(thermal_kw={"pl1_min": 30.0}, snap=self.snap("custom", 85))
+        self.assertIn("O meio-termo estava em 85 °C; para menos calor, baixe o alvo.", a["action"])
+        a = self.limit(snap=self.snap("padrao"))
+        self.assertNotIn("thermald", a["action"])
+        a = self.limit(snap=self.snap("adaptive"))
+        self.assertNotIn("thermald", a["action"])
+        self.assertTrue(a["action"].endswith("Melhore a refrigeração (notebook elevado ou base com ventoinha)."))
+
+    def test_custom_failed_does_not_suggest_meio_termo(self):
+        a = self.limit(snap=self.snap("custom", 85))  # a recomendação do meio-termo também sai
+        self.assertNotIn("meio-termo", a["action"])
+
+    def test_fps_limiter(self):
+        a = self.limit(snap=self.snap("padrao"), launch={"env": {"MANGOHUD_CONFIG": "fps_limit=60,cpu_temp"}})
+        self.assertIn("O FPS já está limitado a 60. Para aquecer menos, teste um limite menor (por exemplo, 50).",
+                      a["action"])
+        a = self.limit(snap=self.snap("padrao"), launch={"env": {}})
+        self.assertIn("Limite o FPS (aba Steam", a["action"])
+        a = self.limit(snap=self.snap("padrao"), profile={"fps_limit_enabled": True, "fps_limit": 90})
+        self.assertIn("limitado a 90", a["action"])
+
+    def test_no_tweaks_uses_cpu_power(self):
+        snap = {"cpu_power": {"thermald": {"active": False}}}
+        a = self.limit(snap=snap)
+        self.assertIn("parado nesta sessão", a["why"])
+        self.assertIn("O thermald estava parado", a["action"])
+
+
+class WarnKey(unittest.TestCase):
+    def test_key(self):
+        k = report.warn_group_key
+        self.assertEqual(k("GPU limitada por potência [limite de potência, térmico (soft]"), "GPU limitada por potência")
+        self.assertEqual(k("gnome-shell: algo ruim"), "gnome-shell")
+        self.assertEqual(k("sem separador "), "sem separador")
+        longo = "palavra " * 20
+        out = k(longo)
+        self.assertTrue(out.endswith("…"))
+        self.assertLessEqual(len(out), 81)
+        self.assertFalse(out[:-1].endswith(" "))

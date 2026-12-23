@@ -63,6 +63,13 @@ class TweaksStatus(unittest.TestCase):
         th = self.status(execstart=CUSTOM)["thermald"]
         self.assertEqual((th["mode"], th["persist"], th["custom_temp_c"]), ("custom", "etc", 82))
 
+    def test_custom_conf_outdated(self):
+        self.assertFalse(tweaks.custom_conf_outdated(str(self.root)))
+        self.put("run/gpm/thermal-conf.xml", XML)
+        self.assertFalse(tweaks.custom_conf_outdated(str(self.root)))
+        self.put("run/gpm/thermal-conf.xml", XML.replace("<Platform>", "<Platform><Preference>PERFORMANCE</Preference>"))
+        self.assertTrue(tweaks.custom_conf_outdated(str(self.root)))
+
     def test_stopped_with_runtime_mask(self):
         link = self.root / "run/systemd/system/thermald.service"
         link.parent.mkdir(parents=True)

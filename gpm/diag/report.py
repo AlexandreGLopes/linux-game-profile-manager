@@ -154,7 +154,20 @@ def cpu_thermal_stats(rings, min_samples=30):
     if len(cp) < min_samples or not temps:
         return None
     thr = sum(1 for v in cp if (v.get("pkg_throttle_s") or 0) > 0)
-    return {"pkg_temp_p50": statistics.median(temps), "throttle_frac": thr / len(cp), "samples": len(cp)}
+    pl1 = [v["pl1_w"] for v in cp if v.get("pl1_w") is not None]
+    return {"pkg_temp_p50": statistics.median(temps), "throttle_frac": thr / len(cp), "samples": len(cp),
+            "pl1_min": min(pl1) if pl1 else None, "pl1_max": max(pl1) if pl1 else None}
+
+
+def warn_group_key(msg):
+    """Chave de agrupamento dos avisos: corta no primeiro ':' ou ' [' e, se passar de 80 caracteres, no último
+    espaço antes de 80 (com reticências). O detalhe entre colchetes varia e já aparece nos eventos."""
+    cuts = [i for i in (msg.find(":"), msg.find(" [")) if i >= 0]
+    key = (msg[:min(cuts)] if cuts else msg).strip()
+    if len(key) > 80:
+        cut = key.rfind(" ", 0, 81)
+        key = key[:cut if cut > 0 else 80].rstrip() + "…"
+    return key
 
 
 def build_summary(session):
@@ -230,7 +243,7 @@ def build_summary(session):
         lines += ["## Recomendações", ""]
         for r in recs:
             lines += [f"### {r['title']}", f"- Por quê: {r['why']}", f"- O que fazer: {r['action']}", ""]
-    warns = Counter((e["src"], e["msg"].split(":")[0][:60]) for e in events if e["level"] == "warn" and e["src"] != "snapshot")
+    warns = Counter((e["src"], warn_group_key(e["msg"])) for e in events if e["level"] == "warn" and e["src"] != "snapshot")
     if warns:
         lines += ["## Avisos durante a gravação", ""]
         lines += [f"- [{src}] {msg} (×{n})" for (src, msg), n in warns.most_common(20)]
