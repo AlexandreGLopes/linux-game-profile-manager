@@ -75,7 +75,7 @@ def custom_conf_outdated(root="/"):
 def thermald_status(run=subprocess.run, root="/"):
     installed = any(os.path.exists(_p(root, u)) for u in THERMALD_UNITS)
     out = {"installed": installed, "active": False, "enabled": "", "execstart": "", "adaptive": False,
-           "mode": "padrao", "persist": None, "custom_temp_c": _custom_temp(root)}
+           "mode": "padrao", "persist": None, "custom_temp_c": _custom_temp(root), "conf_outdated": False}
     if not installed:
         return out
     out["active"] = _systemctl(run, "is-active", "thermald") == "active"
@@ -95,6 +95,7 @@ def thermald_status(run=subprocess.run, root="/"):
         if dropins[key] or masks[key]:
             out["persist"] = key
             break
+    out["conf_outdated"] = custom_conf_outdated(root) if out["mode"] == "custom" else False
     return out
 
 

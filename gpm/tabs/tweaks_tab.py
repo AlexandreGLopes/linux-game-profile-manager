@@ -45,7 +45,7 @@ MODE_TIPS = {
 
 BG_INTRO = ("Programas que rodam junto com o jogo e roubam CPU. Estas opções valem só para o seu usuário e não "
             "pedem senha.")
-GS_QUIT_TIP = ("Fecha o gnome-software (loja de aplicativos). Ele volta no próximo login ou quando você abrir a loja.")
+GS_QUIT_TIP = ("Encerra o gnome-software (loja de aplicativos). Ele volta no próximo login, ou quando você abrir a loja.")
 GS_DL_TIP = "A loja continua avisando que há atualizações; só baixa quando você mandar."
 GS_AUTOSTART_TIP = ("O gnome-software só abre quando você abrir a loja. Vale a partir do próximo login; use "
                     "'Fechar agora' para esta sessão.")
@@ -329,6 +329,11 @@ class TweaksTab:
 
     def refresh(self):
         """Relê o estado (sem root) e atualiza a aba inteira: rádios e combos mostram o valor ATUAL."""
+        if background.gm_block_outdated():   # o bloco é do app: atualiza sem perguntar
+            st_gm = state.load()
+            if background.gm_upgrade(None, st_gm)[0]:
+                state.save(st_gm)
+                self.set_output("Bloco do gamemode atualizado (pkill).")
         self.status = tweaks.tweaks_status()
         st = self.status
         items = tweaks.active_summary(st)
@@ -507,7 +512,7 @@ class TweaksTab:
 
         def work():
             ok, msg = background.gs_quit()
-            GLib.idle_add(lambda: self._bg_done("gnome-software --quit", ok, msg) or False)
+            GLib.idle_add(lambda: self._bg_done("pkill -TERM -x gnome-software", ok, msg) or False)
         threading.Thread(target=work, daemon=True).start()
 
     def on_gs_dl_toggled(self, check):

@@ -40,11 +40,32 @@ class Ajustes(unittest.TestCase):
         self.assertIn("mediana 89 °C", r["observed"])
         varied = dict(THERMAL_HOT, pl1_min=30)
         self.assertEqual(verify.check_thermald(snap, {"thermal": varied}, [])["status"], "efetivo")
-        frio = dict(THERMAL_HOT, pkg_temp_p50=87)
-        self.assertEqual(verify.check_thermald(snap, {"thermal": frio}, [])["status"], "efetivo")
+        r = verify.check_thermald(snap, {"thermal": varied}, [])
+        self.assertEqual(r["observed"], "mediana 89 °C, PL1 entre 30 e 45 W")
+        frio = dict(THERMAL_HOT, pkg_temp_p50=84)
+        r = verify.check_thermald(snap, {"thermal": frio}, [])
+        self.assertEqual((r["status"], r["observed"]), ("nao_verificavel", "a CPU não passou do alvo (mediana 84 °C)"))
+        morno = dict(THERMAL_HOT, pkg_temp_p50=88)   # PL1 fixo e acima do alvo
+        r = verify.check_thermald(snap, {"thermal": morno}, [])
+        self.assertEqual((r["status"], r["observed"]), ("sem_efeito", "mediana 88 °C, PL1 fixo em 45 W"))
         self.assertEqual(verify.check_thermald(snap, {}, [])["status"], "nao_verificavel")
         aviso = [{"level": "warn", "data": {"kind": "pl1"}}]   # PL1 mudou, mas a temperatura passou: indeterminado
         self.assertEqual(verify.check_thermald(snap, {"thermal": THERMAL_HOT}, aviso)["status"], "nao_verificavel")
+
+    def test_thermald_conf_antigo(self):
+        snap = tw(thermald={"mode": "custom", "custom_temp_c": 85, "conf_outdated": True})
+        for stats in ({"thermal": dict(THERMAL_HOT, pl1_min=30)}, {}):
+            r = verify.check_thermald(snap, stats, [])
+            self.assertEqual(r["status"], "sem_efeito")
+            self.assertIn("aplicado pela versão antiga (Preference PERFORMANCE)", r["observed"])
+
+    def test_recomendacao_conf_antigo(self):
+        th = {"mode": "custom", "custom_temp_c": 85, "conf_outdated": True}
+        self.assertTrue(rules.meio_termo_nao_agiu(th, None, []))
+        recs = rules.build_recommendations([], {"tweaks": {"thermald": th}})
+        r = next(x for x in recs if "meio-termo" in x["title"])
+        self.assertEqual(r["why"], "O meio-termo foi aplicado por uma versão antiga do app, que não funcionava.")
+        self.assertEqual(r["action"], "Na aba Ajustes, clique em Aplicar no meio-termo de novo.")
 
     def test_regra_comum(self):
         th = {"mode": "custom", "custom_temp_c": 85}
@@ -82,6 +103,12 @@ class Ajustes(unittest.TestCase):
         r = verify.check_gs_session(run)
         self.assertEqual(r["status"], "parcial")
         self.assertIn("aberto manualmente", r["observed"])
+        antes = tw(background={"gs": dict(gs, running=True, started_at=100.0, autostart_mtime=200.0)})
+        r = verify.check_gs_session(antes)
+        self.assertEqual((r["status"], r["observed"]),
+                         ("parcial", "aberto antes de ligar a opção (vale a partir do próximo login)"))
+        depois = tw(background={"gs": dict(gs, running=True, started_at=300.0, autostart_mtime=200.0)})
+        self.assertIn("aberto manualmente", verify.check_gs_session(depois)["observed"])
         self.assertIsNone(verify.check_gs_session(tw(background={"gs": {"autostart_hidden": False}})))
 
     def test_gamemode_fecha_gs(self):
@@ -91,6 +118,12 @@ class Ajustes(unittest.TestCase):
         end_bad = tw(background={"gs": {"running": True}})
         self.assertEqual(verify.check_gm_quit_gs(start, end_ok, info)["status"], "efetivo")
         self.assertEqual(verify.check_gm_quit_gs(start, end_bad, info)["status"], "sem_efeito")
+        antigo = tw(background={"gm_quit_gs": True, "gs": {"started_at": 100.0}})
+        r = verify.check_gm_quit_gs(antigo, end_bad, info, session_started=500.0)
+        self.assertEqual(r["status"], "sem_efeito")
+        self.assertIn("O script só roda quando o gamemode entra", r["observed"])
+        r = verify.check_gm_quit_gs(antigo, end_bad, info, session_started=50.0)
+        self.assertEqual(r["observed"], "ainda rodando no fim da sessão")
         self.assertIsNone(verify.check_gm_quit_gs(start, end_ok, {"wrappers": []}))
         self.assertIsNone(verify.check_gm_quit_gs(tw(background={"gm_quit_gs": False}), end_ok, info))
 
@@ -132,8 +165,20 @@ class Maquina(unittest.TestCase):
         self.assertEqual((r["status"], r["observed"]), ("efetivo", "pedido 100 W (padrão 80 W)"))
         snap["nvidia"]["power_requested"] = 80.0
         self.assertEqual(verify.check_nvidia_power(snap, st)["status"], "sem_efeito")
+        self.assertIn("igual ao padrão", verify.check_nvidia_power(snap, st)["observed"])
         self.assertIsNone(verify.check_nvidia_power(snap, {}))
         self.assertEqual(verify.check_nvidia_power({}, st)["status"], "nao_verificavel")
+
+    def test_nvidia_potencia_amostras(self):
+        st = {"nvidia_previous": {"power_limit": 80.0}}
+        snap = {"nvidia": {"suspended": True}}   # dGPU suspensa no início: sem power_requested nem default
+        r = verify.check_nvidia_power(snap, st, {"gpu_power_requested": 100.0})
+        self.assertEqual((r["status"], r["observed"]), ("efetivo", "pedido 100 W (padrão 80 W)"))
+        self.assertEqual(verify.check_nvidia_power(snap, st, {"gpu_power_requested": 80.0})["status"], "sem_efeito")
+        end = {"nvidia": {"power_limits": {"default": 90.0}}}
+        r = verify.check_nvidia_power(snap, st, {"gpu_power_requested": 80.0}, end)
+        self.assertEqual((r["status"], r["observed"]), ("efetivo", "pedido 80 W (padrão 90 W)"))
+        self.assertEqual(verify.check_nvidia_power(snap, st, {})["status"], "nao_verificavel")
 
     def test_ntsync(self):
         self.assertEqual(verify.check_ntsync({"ntsync": True}, {"ntsync_fd": True})["status"], "efetivo")
@@ -246,7 +291,10 @@ class Conjunto(unittest.TestCase):
     def test_contagem(self):
         self.assertIsNone(verify.count_line([]))
         cs = [{"status": "efetivo"}, {"status": "sem_efeito"}, {"status": "nao_verificavel"}]
-        self.assertEqual(verify.count_line(cs), "- Verificação: 3 itens · 1 efetivos · 1 sem efeito")
+        self.assertEqual(verify.count_line(cs), "- Verificação: 3 itens · 1 efetivo · 1 sem efeito · 1 não verificável")
+        cs = [{"status": s} for s in ("efetivo", "efetivo", "parcial", "parcial", "nao_verificavel", "nao_verificavel")]
+        self.assertEqual(verify.count_line(cs), "- Verificação: 6 itens · 2 efetivos · 2 parciais · 2 não verificáveis")
+        self.assertEqual(verify.count_line([{"status": "parcial"}]), "- Verificação: 1 itens · 1 parcial")
 
 
 class Resumo(unittest.TestCase):
@@ -263,7 +311,7 @@ class Resumo(unittest.TestCase):
         text = report.build_summary(s)
         lines = text.splitlines()
         i = next(k for k, ln in enumerate(lines) if ln.startswith("- Ajustes ativos"))
-        self.assertEqual(lines[i + 1], "- Verificação: 2 itens · 1 efetivos · 1 sem efeito")
+        self.assertEqual(lines[i + 1], "- Verificação: 2 itens · 1 efetivo · 1 sem efeito")
         self.assertIn("## Verificação dos ajustes", text)
         self.assertIn("| Ajuste | Onde | Esperado | Observado | Situação |", text)
         self.assertIn("| thermald sem --adaptive | Ajustes |", text)
@@ -296,6 +344,16 @@ class Resumo(unittest.TestCase):
             s.export(zp)
             with zipfile.ZipFile(zp) as z:
                 self.assertTrue(any(n.endswith("/verify.json") for n in z.namelist()))
+
+
+class GpuPowerRequested(unittest.TestCase):
+    def test_stats(self):
+        rings = {"gpu": [(i, {"power_requested_w": 100.0, "busy": 90}) for i in range(5)]
+                 + [(9, {"power_requested_w": 80.0, "busy": 90})]
+                 + [(i, {"power_requested_w": 55.0, "busy": 10}) for i in range(20)]}
+        self.assertEqual(report.gpu_power_requested_stats(rings), 100.0)
+        self.assertIsNone(report.gpu_power_requested_stats({"gpu": [(0, {"busy": 90})]}))
+        self.assertIsNone(report.gpu_power_requested_stats({}))
 
 
 class GpuClock(unittest.TestCase):

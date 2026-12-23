@@ -46,6 +46,9 @@ def check_thermald(snap_start, stats, events):
         temp = th.get("custom_temp_c")
         name = f"Meio-termo do thermald ({temp} °C)" if temp else "Meio-termo do thermald"
         expected = f"segurar a CPU perto de {temp} °C" if temp else "segurar a temperatura da CPU"
+        if th.get("conf_outdated"):
+            return _item(name, where, expected, "aplicado pela versão antiga (Preference PERFORMANCE): clique em "
+                         "Aplicar de novo na aba Ajustes", "sem_efeito")
         thermal = (stats or {}).get("thermal")
         if not thermal:
             return _item(name, where, expected, "poucas amostras de temperatura", "nao_verificavel")
@@ -55,10 +58,14 @@ def check_thermald(snap_start, stats, events):
                f"PL1 fixo em {pmin:.0f} W" if pmin == pmax else f"PL1 {pmin:.0f}–{pmax:.0f} W")
         obs = f"mediana {t50:.0f} °C, {pl1}"
         warns = [e for e in events or [] if e.get("level") == "warn"]
-        if rules.meio_termo_nao_agiu(th, thermal, warns):
+        fixo = pmin is not None and pmin == pmax
+        sem_aviso_pl1 = not any((e.get("data") or {}).get("kind") == "pl1" for e in warns)
+        if rules.meio_termo_nao_agiu(th, thermal, warns) or (temp and fixo and sem_aviso_pl1 and t50 > temp):
             return _item(name, where, expected, obs, "sem_efeito")
-        if (pmin is not None and pmin < pmax) or (temp and t50 <= temp + 3):
-            return _item(name, where, expected, obs, "efetivo")
+        if pmin is not None and pmin < pmax:
+            return _item(name, where, expected, f"mediana {t50:.0f} °C, PL1 entre {pmin:.0f} e {pmax:.0f} W", "efetivo")
+        if temp and t50 <= temp:
+            return _item(name, where, expected, f"a CPU não passou do alvo (mediana {t50:.0f} °C)", "nao_verificavel")
         return _item(name, where, expected, obs, "nao_verificavel")
     return None
 
@@ -113,11 +120,15 @@ def check_gs_session(snap_start):
     if gs.get("running") is None:
         return _item("gnome-software fora da sessão", "Ajustes", "gnome-software fechado ao iniciar",
                      "sem leitura do processo", "nao_verificavel")
+    started, mtime = gs.get("started_at"), gs.get("autostart_mtime")
+    if started is not None and mtime is not None and started < mtime:
+        return _item("gnome-software fora da sessão", "Ajustes", "gnome-software fechado ao iniciar",
+                     "aberto antes de ligar a opção (vale a partir do próximo login)", "parcial")
     return _item("gnome-software fora da sessão", "Ajustes", "gnome-software fechado ao iniciar",
                  "rodando (aberto manualmente ou por outro programa)", "parcial")
 
 
-def check_gm_quit_gs(snap_start, snap_end, launch_info):
+def check_gm_quit_gs(snap_start, snap_end, launch_info, session_started=None):
     bg = _tw(snap_start).get("background") or {}
     if not bg.get("gm_quit_gs"):
         return None
@@ -131,6 +142,11 @@ def check_gm_quit_gs(snap_start, snap_end, launch_info):
     if running is False:
         return _item("gamemode fecha o gnome-software", "Ajustes", "gnome-software fechado durante o jogo", "fechado",
                      "efetivo")
+    started = _gs(snap_start).get("started_at")
+    if started is not None and session_started is not None and started < session_started:
+        return _item("gamemode fecha o gnome-software", "Ajustes", "gnome-software fechado durante o jogo",
+                     "ainda rodando no fim. O script só roda quando o gamemode entra; se ele já estava ativo antes "
+                     "do jogo, não roda de novo. Use 'Fechar agora' antes de jogar.", "sem_efeito")
     return _item("gamemode fecha o gnome-software", "Ajustes", "gnome-software fechado durante o jogo",
                  "ainda rodando no fim da sessão", "sem_efeito")
 
@@ -186,16 +202,26 @@ def check_nvidia_lock(state, stats):
     return _item(name, "Máquina", exp, obs + ": acima do máximo travado", "sem_efeito")
 
 
-def check_nvidia_power(snap_start, state):
-    if ((state or {}).get("nvidia_previous") or {}).get("power_limit") is None:
+def check_nvidia_power(snap_start, state, stats=None, snap_end=None):
+    prev = ((state or {}).get("nvidia_previous") or {}).get("power_limit")
+    if prev is None:
         return None
     nv = snap_start.get("nvidia") or {}
-    req, default = nv.get("power_requested"), (nv.get("power_limits") or {}).get("default")
+    req = (stats or {}).get("gpu_power_requested")   # moda das amostras com a GPU a 50% ou mais
+    if req is None:
+        req = nv.get("power_requested")
+    default = (nv.get("power_limits") or {}).get("default")
+    if default is None:
+        default = ((snap_end or {}).get("nvidia") or {}).get("power_limits", {}).get("default")
+    if default is None:
+        default = prev   # referência do valor anterior
     name, exp = "NVIDIA: limite de potência", "limite diferente do padrão"
     if req is None or default is None:
         return _item(name, "Máquina", exp, "sem leitura do limite pedido", "nao_verificavel")
-    obs = f"pedido {req:.0f} W (padrão {default:.0f} W)"
-    return _item(name, "Máquina", exp, obs, "efetivo" if req != default else "sem_efeito")
+    if req == default:
+        return _item(name, "Máquina", exp, f"limite pedido {req:.0f} W igual ao padrão (o ajuste foi desfeito ou "
+                     "não aplicou)", "sem_efeito")
+    return _item(name, "Máquina", exp, f"pedido {req:.0f} W (padrão {default:.0f} W)", "efetivo")
 
 
 def check_ntsync(snap_start, probe):
@@ -290,7 +316,8 @@ def check_fps_limit(launch_info, stats):
 
 
 # ------------------------------------------------------------ conjunto
-def build_checks(snap_start, snap_end, launch_info, probe, stats, events, state_dict, probe_count=None):
+def build_checks(snap_start, snap_end, launch_info, probe, stats, events, state_dict, probe_count=None,
+                 session_started=None):
     """Lista ordenada (sem_efeito, parcial, nao_verificavel, efetivo; dentro de cada grupo, a ordem do roteiro)."""
     snap_start, snap_end = snap_start or {}, snap_end or {}
     state = state_dict or snap_start.get("machine_state") or {}
@@ -300,12 +327,12 @@ def build_checks(snap_start, snap_end, launch_info, probe, stats, events, state_
         check_thp(snap_start, snap_end),
         check_gs_updates(snap_start, snap_end),
         check_gs_session(snap_start),
-        check_gm_quit_gs(snap_start, snap_end, launch_info),
+        check_gm_quit_gs(snap_start, snap_end, launch_info, session_started),
         check_steam_silent(snap_start, probe),
         check_zram(snap_start),
         check_power_profile(snap_start, state),
         check_nvidia_lock(state, stats),
-        check_nvidia_power(snap_start, state),
+        check_nvidia_power(snap_start, state, stats, snap_end),
         check_ntsync(snap_start, probe),
         check_amd(snap_start),
         check_launch_vars(launch_info),
@@ -323,7 +350,9 @@ def count_line(checks):
         return None
     n = {s: sum(1 for c in checks if c["status"] == s) for s in ORDER}
     parts = [f"{len(checks)} itens"]
-    for key, label in (("efetivo", "efetivos"), ("sem_efeito", "sem efeito"), ("parcial", "parciais")):
+    labels = (("efetivo", "efetivo", "efetivos"), ("sem_efeito", "sem efeito", "sem efeito"),
+              ("parcial", "parcial", "parciais"), ("nao_verificavel", "não verificável", "não verificáveis"))
+    for key, one, many in labels:
         if n[key]:
-            parts.append(f"{n[key]} {label}")
+            parts.append(f"{n[key]} {one if n[key] == 1 else many}")
     return "- Verificação: " + " · ".join(parts)

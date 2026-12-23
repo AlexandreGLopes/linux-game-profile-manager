@@ -8,6 +8,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from .diag.launch import STEAM_ROOTS
@@ -22,7 +23,7 @@ MARK_KEY = "X-GPM-Managed"
 MARK_LINE = f"{MARK_KEY}=true"
 GM_BEGIN = "; >>> game-profile-manager"
 GM_END = "; <<< game-profile-manager"
-GM_START_CMD = "pgrep -x gnome-software >/dev/null && gnome-software --quit"
+GM_START_CMD = "pkill -TERM -x gnome-software || true"
 GM_BLOCK = f"{GM_BEGIN}\n[custom]\nstart={GM_START_CMD}\n{GM_END}\n"
 MAIN_GROUP = "[Desktop Entry]"
 GS_SCHEMA, GS_KEY = "org.gnome.software", "download-updates"
@@ -202,15 +203,48 @@ def gs_running(run=subprocess.run):
     return bool(res and res.returncode == 0)
 
 
-def gs_quit(run=subprocess.run):
+def gs_quit(run=subprocess.run, sleep=time.sleep):
+    """Encerra o gnome-software com SIGTERM (o --quit não encerra a instância gapplication-service)."""
     if not gs_running(run):
         return True, "gnome-software não estava rodando."
-    res = _run(run, ["gnome-software", "--quit"], timeout=5)
+    res = _run(run, ["pkill", "-TERM", "-x", "gnome-software"], timeout=5)
     if res is None:
         return False, "não consegui fechar o gnome-software."
-    if res.returncode != 0:
-        return False, (res.stderr or "").strip() or "gnome-software --quit falhou."
-    return True, "gnome-software fechado."
+    for _ in range(6):   # até 3 s, checando a cada 0,5 s
+        sleep(0.5)
+        if not gs_running(run):
+            return True, "gnome-software fechado."
+    return False, "gnome-software não fechou"
+
+
+def gs_started_at(run=subprocess.run, proc="/proc"):
+    """Início (epoch) do processo do gnome-software, ou None. starttime de /proc/<pid>/stat + btime de /proc/stat."""
+    res = _run(run, ["pgrep", "-o", "-x", "gnome-software"])
+    pid = ((res.stdout or "").split() or [""])[0] if res and res.returncode == 0 else ""
+    if not pid.isdigit():
+        return None
+    return proc_started_at(pid, proc)
+
+
+def proc_started_at(pid, proc="/proc", clk_tck=None):
+    stat, top = _read(f"{proc}/{pid}/stat"), _read(f"{proc}/stat")
+    if not stat or not top:
+        return None
+    try:
+        # depois do ')' do nome, o campo 22 (starttime) é o de índice 19
+        start_ticks = int(stat.rsplit(")", 1)[1].split()[19])
+        btime = next(int(ln.split()[1]) for ln in top.splitlines() if ln.startswith("btime "))
+        tck = clk_tck or os.sysconf("SC_CLK_TCK")
+    except (IndexError, ValueError, StopIteration, OSError):
+        return None
+    return btime + start_ticks / tck
+
+
+def gs_autostart_mtime(home=None):
+    try:
+        return (_home(home) / GS_AUTOSTART_USER).stat().st_mtime
+    except OSError:
+        return None
 
 
 def gs_download_updates(run=subprocess.run):
@@ -340,6 +374,44 @@ def gm_block_present(home=None):
     return bool(text and GM_BEGIN in text and GM_END in text)
 
 
+def _gm_range(lines):
+    b = next((i for i, ln in enumerate(lines) if ln.strip() == GM_BEGIN), None)
+    e = next((i for i, ln in enumerate(lines) if b is not None and i > b and ln.strip() == GM_END), None)
+    return (b, e) if b is not None and e is not None else None
+
+
+def gm_block_outdated(home=None):
+    """True se o bloco do app está no gamemode.ini e o start= dele não é o comando atual."""
+    text = _read(_home(home) / GAMEMODE_INI)
+    rng = _gm_range(text.splitlines(keepends=True)) if text else None
+    if rng is None:
+        return False
+    lines = text.splitlines()[rng[0] + 1:rng[1]]
+    starts = [ln.split("=", 1)[1].strip() for ln in lines if ln.strip().startswith("start=")]
+    return starts != [GM_START_CMD]
+
+
+def gm_upgrade(home, state_dict):
+    """Troca só o conteúdo entre os marcadores pelo bloco atual, preservando o resto do arquivo."""
+    path = _home(home) / GAMEMODE_INI
+    text = _read(path)
+    rng = _gm_range(text.splitlines(keepends=True)) if text else None
+    if rng is None:
+        return False, "bloco do gamemode não está presente."
+    lines = text.splitlines(keepends=True)
+    b, e = rng
+    tail = lines[e].endswith("\n") if e < len(lines) else True
+    new = lines[:b] + GM_BLOCK.splitlines(keepends=True) + lines[e + 1:]
+    out = "".join(new)
+    if not tail and out.endswith("\n"):
+        out = out[:-1]
+    try:
+        _write_atomic(path, out)
+    except OSError as exc:
+        return False, f"não consegui atualizar o gamemode.ini: {exc}"
+    return True, "bloco do gamemode atualizado."
+
+
 def gm_apply(home, state_dict):
     """Acrescenta o bloco marcado. Muta state_dict (gm_created_file); quem salva é a aba."""
     path = _home(home) / GAMEMODE_INI
@@ -467,7 +539,8 @@ def htmlcache_clear(home=None, run=subprocess.run):
 # ---------------------------------------------------------------- A4. estado
 def background_status(home=None, run=subprocess.run, sys_root="/"):
     return {"gs": {"installed": gs_installed(run, sys_root), "running": gs_running(run),
-                   "download_updates": gs_download_updates(run), "autostart_hidden": gs_autostart_hidden(home)},
+                   "download_updates": gs_download_updates(run), "autostart_hidden": gs_autostart_hidden(home),
+                   "started_at": gs_started_at(run), "autostart_mtime": gs_autostart_mtime(home)},
             "steam_silent": steam_silent_status(home),
             "gm_quit_gs": gm_block_present(home)}
 

@@ -85,6 +85,8 @@ class GpuNvidiaCollector(Collector):
             vals["power_w"] = round(s["power"], 1)
         if temp is not None:
             vals["gpu_temp_c"] = temp
+        if s.get("power_requested") is not None:
+            vals["power_requested_w"] = round(s["power_requested"], 1)
         self.sample(vals)
 
         active = [r for r in reasons if r != "GpuIdle"]

@@ -131,6 +131,24 @@ class Gamemode(Base):
         bg.gm_restore(self.home, st)
         self.assertEqual(p.read_text(), orig)
 
+    def test_outdated_and_upgrade(self):
+        old = (f"[general]\nrenice=10\n\n{bg.GM_BEGIN}\n[custom]\n"
+               f"start=pgrep -x gnome-software >/dev/null && gnome-software --quit\n{bg.GM_END}\n[gpu]\napply_gpu=0\n")
+        p = self.put(self.home, bg.GAMEMODE_INI, old)
+        self.assertTrue(bg.gm_block_outdated(self.home))
+        ok, _ = bg.gm_upgrade(self.home, {})
+        self.assertTrue(ok)
+        self.assertFalse(bg.gm_block_outdated(self.home))
+        self.assertEqual(p.read_text(), old.replace(
+            "start=pgrep -x gnome-software >/dev/null && gnome-software --quit", f"start={bg.GM_START_CMD}"))
+
+    def test_not_outdated_without_block(self):
+        self.assertFalse(bg.gm_block_outdated(self.home))
+        self.put(self.home, bg.GAMEMODE_INI, "[general]\nrenice=10\n")
+        self.assertFalse(bg.gm_block_outdated(self.home))
+        bg.gm_apply(self.home, {})
+        self.assertFalse(bg.gm_block_outdated(self.home))
+
 
 class GnomeSoftware(Base):
     def test_quit_not_running_runs_nothing(self):
@@ -139,11 +157,38 @@ class GnomeSoftware(Base):
         self.assertTrue(ok)
         self.assertEqual(calls, [["pgrep", "-x", "gnome-software"]])
 
-    def test_quit_running(self):
+    def test_quit_running_closes(self):
+        calls, state = [], {"alive": True}
+
+        def run(cmd, **kw):
+            calls.append(list(cmd))
+            if cmd[0] == "pkill":
+                state["alive"] = False
+            return subprocess.CompletedProcess(cmd, 0 if state["alive"] or cmd[0] == "pkill" else 1, "123\n", "")
+        ok, msg = bg.gs_quit(run, sleep=lambda s: None)
+        self.assertTrue(ok)
+        self.assertIn(["pkill", "-TERM", "-x", "gnome-software"], calls)
+        self.assertNotIn(["gnome-software", "--quit"], calls)
+
+    def test_quit_running_does_not_close(self):
         calls = []
-        bg.gs_quit(make_run({("pgrep", "-x", "gnome-software"): (0, "123\n"),
-                             ("gnome-software", "--quit"): (0, "")}, calls))
-        self.assertIn(["gnome-software", "--quit"], calls)
+        ok, msg = bg.gs_quit(make_run({("pgrep", "-x", "gnome-software"): (0, "123\n"),
+                                       ("pkill", "-TERM", "-x", "gnome-software"): (0, "")}, calls),
+                             sleep=lambda s: None)
+        self.assertFalse(ok)
+        self.assertEqual(msg, "gnome-software não fechou")
+
+    def test_started_at(self):
+        with tempfile.TemporaryDirectory() as t:
+            (Path(t) / "42").mkdir()
+            (Path(t) / "42" / "stat").write_text("42 (gnome-software) S " + " ".join(["0"] * 18) + " 5000 0 0\n")
+            (Path(t) / "stat").write_text("cpu 1 2 3\nbtime 1000\n")
+            self.assertEqual(bg.proc_started_at("42", t, clk_tck=100), 1050.0)
+            self.assertIsNone(bg.proc_started_at("43", t, clk_tck=100))
+            run = make_run({("pgrep", "-o", "-x", "gnome-software"): (0, "42\n")})
+            with mock.patch("os.sysconf", return_value=100):
+                self.assertEqual(bg.gs_started_at(run, t), 1050.0)
+            self.assertIsNone(bg.gs_started_at(make_run(), t))
 
     def test_download_updates_parse(self):
         key = ("gsettings", "get", "org.gnome.software", "download-updates")
@@ -192,7 +237,7 @@ class Summary(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t, mock.patch("shutil.which", return_value=None):
             st = bg.background_status(t, make_run(), t)
         self.assertEqual(st["gs"], {"installed": False, "running": False, "download_updates": None,
-                                    "autostart_hidden": False})
+                                    "autostart_hidden": False, "started_at": None, "autostart_mtime": None})
         self.assertFalse(st["gm_quit_gs"])
 
 

@@ -173,6 +173,16 @@ def gpu_clock_stats(rings, min_samples=10, max_gap_s=0.5):
     return {"sclk_p50": statistics.median(clocks), "n": len(clocks)}
 
 
+def gpu_power_requested_stats(rings, min_samples=1):
+    """Limite de potência pedido (power_requested_w) mais frequente nas amostras com a GPU a 50% ou mais.
+    -> o valor em W, ou None sem amostras."""
+    vals = [v["power_requested_w"] for _t, v in rings.get("gpu", [])
+            if v.get("power_requested_w") is not None and (v.get("busy") or 0) >= 50]
+    if len(vals) < min_samples:
+        return None
+    return Counter(vals).most_common(1)[0][0]
+
+
 def verify_section(checks):
     lines = ["## Verificação dos ajustes", "", "| Ajuste | Onde | Esperado | Observado | Situação |", "|---|---|---|---|---|"]
     for c in checks:
@@ -276,11 +286,12 @@ def build_summary(session):
     recs = rules.build_recommendations(events, session.snapshot_start, session.context.get("get_profile", lambda: {})(),
                                        getattr(session, "launch_info", None), game_names=nomes_jogo, cpu_freq=cpu_freq,
                                        mem_stats=mem_stats_from(rings), cpu_thermal=cpu_thermal)
-    stats = {"thermal": cpu_thermal, "freq": cpu_freq, "frame": gp, "gpu_clock": gpu_clock_stats(rings)}
+    stats = {"thermal": cpu_thermal, "freq": cpu_freq, "frame": gp, "gpu_clock": gpu_clock_stats(rings),
+             "gpu_power_requested": gpu_power_requested_stats(rings)}
     checks = verify.build_checks(session.snapshot_start, getattr(session, "snapshot_end", None), info,
                                  getattr(session, "launch_probe", None), stats, events,
                                  (session.snapshot_start or {}).get("machine_state"),
-                                 getattr(session, "launch_probe_count", None))
+                                 getattr(session, "launch_probe_count", None), session.started)
     session.verify_checks = checks
     if checks:
         lines[verify_idx:verify_idx] = verify_section(checks)

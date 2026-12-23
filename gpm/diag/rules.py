@@ -50,9 +50,14 @@ def _fps_limit_ativo(launch, profile):
 
 
 def meio_termo_nao_agiu(tw_th, cpu_thermal, warns):
-    """True se o meio-termo do thermald estava ativo e não agiu: a mediana da temperatura passou do alvo + 3 °C,
-    sem aviso de PL1 e com o PL1 fixo. Usada pela recomendação e pela verificação dos ajustes."""
-    if not (cpu_thermal and tw_th and tw_th.get("mode") == "custom" and tw_th.get("custom_temp_c")):
+    """True se o meio-termo do thermald estava ativo e não agiu: o conf foi gerado pela versão antiga (sempre), ou a
+    mediana da temperatura passou do alvo + 3 °C, sem aviso de PL1 e com o PL1 fixo. Usada pela recomendação e pela
+    verificação dos ajustes."""
+    if not (tw_th and tw_th.get("mode") == "custom"):
+        return False
+    if tw_th.get("conf_outdated"):
+        return True
+    if not (cpu_thermal and tw_th.get("custom_temp_c")):
         return False
     return (cpu_thermal["pkg_temp_p50"] > tw_th["custom_temp_c"] + 3
             and not any(e["data"].get("kind") == "pl1" for e in warns)
@@ -207,14 +212,20 @@ def build_recommendations(events, snapshot=None, profile=None, launch=None, game
     meio_termo_falhou = False
     if meio_termo_nao_agiu(tw_th, cpu_thermal, warns):
         meio_termo_falhou = True
-        alvo = tw_th["custom_temp_c"]
-        t50 = cpu_thermal["pkg_temp_p50"]
-        recs.append({"title": f"O meio-termo do thermald não agiu (alvo {alvo} °C, mediana {t50:.0f} °C)",
-                     "why": "A CPU passou do alvo e o thermald não reduziu o limite de potência nem a frequência.",
-                     "action": "Na aba Ajustes, aplique o meio-termo de novo. Se continuar, rode o thermald com log "
-                               "detalhado (sudo systemctl stop thermald; sudo /usr/sbin/thermald --no-daemon "
-                               "--loglevel=debug --config-file=/run/gpm/thermal-conf.xml) durante o jogo e verifique "
-                               "se algum cooling device é acionado."})
+        alvo = tw_th.get("custom_temp_c")
+        if tw_th.get("conf_outdated"):
+            recs.append({"title": f"O meio-termo do thermald não agiu (alvo {alvo} °C)" if alvo
+                         else "O meio-termo do thermald não agiu",
+                         "why": "O meio-termo foi aplicado por uma versão antiga do app, que não funcionava.",
+                         "action": "Na aba Ajustes, clique em Aplicar no meio-termo de novo."})
+        else:
+            t50 = cpu_thermal["pkg_temp_p50"]
+            recs.append({"title": f"O meio-termo do thermald não agiu (alvo {alvo} °C, mediana {t50:.0f} °C)",
+                         "why": "A CPU passou do alvo e o thermald não reduziu o limite de potência nem a frequência.",
+                         "action": "Na aba Ajustes, aplique o meio-termo de novo. Se continuar, rode o thermald com log "
+                                   "detalhado (sudo systemctl stop thermald; sudo /usr/sbin/thermald --no-daemon "
+                                   "--loglevel=debug --config-file=/run/gpm/thermal-conf.xml) durante o jogo e verifique "
+                                   "se algum cooling device é acionado."})
     if cpu_thermal and cpu_thermal["throttle_frac"] >= 0.5 and cpu_thermal["pkg_temp_p50"] >= 88:
         t50, frac = cpu_thermal["pkg_temp_p50"], cpu_thermal["throttle_frac"]
         why = ("A CPU passou boa parte do tempo se limitando pela temperatura (PROCHOT). O hardware se protege sozinho "
