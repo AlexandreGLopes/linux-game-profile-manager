@@ -10,6 +10,7 @@ from .tabs.steam_tab import SteamTab
 from .tabs.tools_tab import ToolsTab
 from .tabs.tweaks_tab import TweaksTab
 from .tools import deps
+from .ui.widgets import install_css
 
 POWER_PROFILES = ["balanced", "power-saver", "performance"]
 
@@ -18,6 +19,7 @@ class App(MachineTabMixin, Gtk.Window):
     def __init__(self):
         super().__init__(title="Game Profile Manager")
         self.set_default_size(840, 760)
+        install_css()
 
         main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         main_box.set_border_width(12)

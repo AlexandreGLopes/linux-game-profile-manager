@@ -12,7 +12,7 @@ from gi.repository import Gio, GLib, Gtk
 
 from .. import background, state, tweaks
 from ..gpu import helper
-from ..ui.widgets import hbox, info_label, vbox
+from ..ui.widgets import hbox, info_label, section, vbox
 
 INTRO = ("Ajustes do sistema (thermald, limite de potência PL1 da CPU e THP) que valem na hora, sem reiniciar. Por "
          "padrão duram até reiniciar; marque 'manter após reiniciar' para o sistema reaplicar no boot (o PL1 vale "
@@ -86,11 +86,13 @@ class TweaksTab:
         self._cache_busy = False
         self._cache_size = 0
         self.status = tweaks.tweaks_status()
-        self.widget = Gtk.ScrolledWindow()
-        self.widget.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.widget = vbox(6)
+        self.widget.set_border_width(12)
+        content_scroll = Gtk.ScrolledWindow()
+        content_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         box = vbox(10)
-        box.set_border_width(12)
-        self.widget.add(box)
+        content_scroll.add(box)
+        self.widget.pack_start(content_scroll, True, True, 0)
 
         box.pack_start(info_label(INTRO), False, False, 0)
         row = hbox(8)
@@ -108,55 +110,46 @@ class TweaksTab:
         overall_inner.set_border_width(8)
         overall_inner.pack_start(self.overall_label, False, False, 0)
         overall_frame = Gtk.Frame()
+        overall_frame.get_style_context().add_class("gpm-card")
         overall_frame.add(overall_inner)
         box.pack_start(overall_frame, False, False, 0)
 
         self.thermald_box = vbox(6)
         self.thermald_box.set_border_width(8)
         self._build_thermald()
-        box.pack_start(self._expander("thermald (controle térmico da CPU)", self.thermald_box), False, False, 0)
+        box.pack_start(section("thermald (controle térmico da CPU)", self.thermald_box, expanded=True)[0], False, False, 0)
 
         self.pl1_available = bool((self.status.get("rapl") or {}).get("available"))
         if self.pl1_available:
             self.pl1_box = vbox(6)
             self.pl1_box.set_border_width(8)
             self._build_pl1()
-            box.pack_start(self._expander("Limite de potência da CPU (PL1)", self.pl1_box), False, False, 0)
+            box.pack_start(section("Limite de potência da CPU (PL1)", self.pl1_box, expanded=True)[0], False, False, 0)
 
         self.thp_box = vbox(6)
         self.thp_box.set_border_width(8)
         self._build_thp()
-        box.pack_start(self._expander("THP (páginas grandes de memória)", self.thp_box), False, False, 0)
+        box.pack_start(section("THP (páginas grandes de memória)", self.thp_box, expanded=True)[0], False, False, 0)
 
         self.bg_box = vbox(6)
         self.bg_box.set_border_width(8)
         self._build_background()
-        box.pack_start(self._expander("Segundo plano (antes de jogar)", self.bg_box), False, False, 0)
+        box.pack_start(section("Segundo plano (antes de jogar)", self.bg_box, expanded=True)[0], False, False, 0)
 
         out_title = Gtk.Label(xalign=0)
         out_title.set_markup("<b>Saída dos comandos / status</b>")
-        box.pack_start(out_title, False, False, 0)
+        self.widget.pack_start(out_title, False, False, 0)
         self.output = Gtk.TextView()
         self.output.set_editable(False)
         self.output.set_cursor_visible(False)
         self.output.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        self.output.set_size_request(-1, 120)
         scroll = Gtk.ScrolledWindow()
+        scroll.set_min_content_height(140)
         scroll.add(self.output)
-        box.pack_start(scroll, True, True, 0)
+        self.widget.pack_start(scroll, False, False, 0)
 
         self.widget.connect("map", lambda *_: self.refresh())
         self.refresh()
-
-    @staticmethod
-    def _expander(title, child):
-        exp = Gtk.Expander()
-        lbl = Gtk.Label()
-        lbl.set_markup(f'<span weight="bold" size="large">{title}</span>')
-        exp.set_label_widget(lbl)
-        exp.add(child)
-        exp.set_expanded(True)
-        return exp
 
     def set_output(self, text):
         self.output.get_buffer().set_text(text)

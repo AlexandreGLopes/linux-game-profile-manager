@@ -15,6 +15,8 @@ Uso:
   gpm-helper thp-restore <enabled> <defrag>                         # valores originais + remove a persistência
   gpm-helper rapl-pl1-max                                           # sobe o PL1 da CPU Intel até o máximo (nunca baixa)
   gpm-helper rapl-pl1-restore <mmio_uw|-> <msr_uw|->                # volta o PL1 (microwatts); '-' = não mexer no domínio
+  gpm-helper zram-enable                                            # cria /etc/systemd/zram-generator.conf (conteúdo fixo) e liga o zram0
+  gpm-helper zram-disable                                           # para o zram0 e remove o .conf, só se foi criado pelo app
   gpm-helper tweaks-restore-all <enabled> <defrag> [<mmio_uw|-> <msr_uw|->]   # thermald, THP e (opcional) PL1 numa execução
 
 Allowlist rígida: qualquer outra coisa sai com código 2. Sem shell, sem interpolação.
@@ -41,6 +43,12 @@ THERMAL_CONF = {"run": "/run/gpm/thermal-conf.xml", "etc": "/etc/gpm/thermal-con
 THERMALD_UNITS = ("/usr/lib/systemd/system/thermald.service", "/lib/systemd/system/thermald.service")
 THP = "/sys/kernel/mm/transparent_hugepage"
 TMPFILES = "/etc/tmpfiles.d/gpm-thp.conf"
+ZRAM_CONF = "/etc/systemd/zram-generator.conf"
+ZRAM_GENERATOR = "/usr/lib/systemd/system-generators/zram-generator"
+ZRAM_MARK = "# gerado pelo game-profile-manager"
+ZRAM_TEXT = (ZRAM_MARK + "\n[zram0]\nzram-size = min(ram / 2, 8192)\ncompression-algorithm = zstd\n"
+             "swap-priority = 100\n")
+ZRAM_UNIT = "systemd-zram-setup@zram0.service"
 RAPL_DOMAINS = {"mmio": "/sys/class/powercap/intel-rapl-mmio:0", "msr": "/sys/class/powercap/intel-rapl:0"}
 RAPL_MIN_UW, RAPL_CEIL_UW = 5000000, 250000000
 
@@ -626,6 +634,54 @@ def cmd_tweaks_restore_all(args, systemctl=None, dropin=DROPIN, thermal_conf=THE
     return fail(4, "; ".join(m for m in (msg1, msg2, msg3) if m) or "falha ao restaurar")
 
 
+def _zram_ours(conf):
+    """True se o arquivo existe e começa com a marca do app."""
+    try:
+        with open(conf) as fh:
+            return fh.readline().rstrip("\n") == ZRAM_MARK
+    except OSError:
+        return False
+
+
+def cmd_zram_enable(args, conf=ZRAM_CONF, generator=ZRAM_GENERATOR, systemctl=None, run=subprocess.run):
+    if args:
+        return fail(2, "uso: zram-enable")
+    if not os.path.exists(generator):
+        return fail(3, "pacote systemd-zram-generator não instalado")
+    if os.path.exists(conf) and not _zram_ours(conf):
+        return fail(4, "já existe /etc/systemd/zram-generator.conf criado fora do app")
+    systemctl = systemctl or _systemctl_path()
+    if not systemctl:
+        return fail(4, "systemctl não encontrado")
+    try:
+        _write_file(conf, ZRAM_TEXT)
+    except OSError as exc:
+        return fail(4, f"não consegui gravar {conf}: {exc}")
+    for sub in (("daemon-reload",), ("start", ZRAM_UNIT)):
+        rc, msg = _systemctl(systemctl, run, *sub)
+        if rc != 0:
+            return fail(4, msg or f"systemctl {sub[0]} falhou")
+    return 0
+
+
+def cmd_zram_disable(args, conf=ZRAM_CONF, systemctl=None, run=subprocess.run):
+    if args:
+        return fail(2, "uso: zram-disable")
+    systemctl = systemctl or _systemctl_path()
+    if not systemctl:
+        return fail(4, "systemctl não encontrado")
+    _systemctl(systemctl, run, "stop", ZRAM_UNIT)   # pode já estar parado
+    try:
+        if _zram_ours(conf):
+            _remove(conf)
+    except OSError as exc:
+        return fail(4, f"não consegui remover {conf}: {exc}")
+    rc, msg = _systemctl(systemctl, run, "daemon-reload")
+    if rc != 0:
+        return fail(4, msg or "systemctl daemon-reload falhou")
+    return 0
+
+
 def main(argv):
     if len(argv) < 2:
         return fail(2, __doc__)
@@ -650,6 +706,10 @@ def main(argv):
         return cmd_rapl_pl1_max(rest)
     if cmd == "rapl-pl1-restore":
         return cmd_rapl_pl1_restore(rest)
+    if cmd == "zram-enable":
+        return cmd_zram_enable(rest)
+    if cmd == "zram-disable":
+        return cmd_zram_disable(rest)
     if cmd == "tweaks-restore-all":
         return cmd_tweaks_restore_all(rest)
     return fail(2, "comando inválido")

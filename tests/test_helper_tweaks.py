@@ -374,6 +374,75 @@ class Rapl(Base):
         self.assertEqual(self.limit("mmio"), 30000000)
 
 
+class Zram(Base):
+    def setUp(self):
+        super().setUp()
+        self.gen = self.d / "zram-generator"
+        self.gen.write_text("")
+        self.zconf = self.d / "etc/systemd/zram-generator.conf"
+
+    def en(self, **over):
+        kw = dict(conf=str(self.zconf), generator=str(self.gen), systemctl="/fake/systemctl", run=self.sc)
+        kw.update(over)
+        return kw
+
+    def test_enable_without_generator_exit_3(self):
+        rc, err = self.call(self.h.cmd_zram_enable, [], **self.en(generator=str(self.d / "nao-existe")))
+        self.assertEqual(rc, 3)
+        self.assertIn("não instalado", err)
+        self.assertEqual(self.sc.calls, [])
+
+    def test_enable_refuses_foreign_file(self):
+        self.zconf.parent.mkdir(parents=True)
+        self.zconf.write_text("[zram0]\nzram-size = 1024\n")
+        rc, err = self.call(self.h.cmd_zram_enable, [], **self.en())
+        self.assertEqual(rc, 4)
+        self.assertIn("criado fora do app", err)
+        self.assertEqual(self.zconf.read_text(), "[zram0]\nzram-size = 1024\n")
+        self.assertEqual(self.sc.calls, [])
+
+    def test_enable_writes_and_starts(self):
+        rc, _ = self.call(self.h.cmd_zram_enable, [], **self.en())
+        self.assertEqual(rc, 0)
+        text = self.zconf.read_text()
+        self.assertTrue(text.startswith("# gerado pelo game-profile-manager\n"))
+        self.assertIn("zram-size = min(ram / 2, 8192)", text)
+        self.assertIn("compression-algorithm = zstd", text)
+        self.assertEqual(self.sc.calls, [["daemon-reload"], ["start", "systemd-zram-setup@zram0.service"]])
+        self.assertEqual(self.zconf.stat().st_mode & 0o777, 0o644)
+        # reativar sobrescreve o arquivo do app
+        self.assertEqual(self.call(self.h.cmd_zram_enable, [], **self.en())[0], 0)
+
+    def test_enable_systemctl_failure_exit_4(self):
+        self.sc.fail = {"start"}
+        rc, err = self.call(self.h.cmd_zram_enable, [], **self.en())
+        self.assertEqual(rc, 4)
+        self.assertIn("start falhou", err)
+
+    def test_disable_removes_only_marked_file(self):
+        self.call(self.h.cmd_zram_enable, [], **self.en())
+        self.sc.calls.clear()
+        self.sc.fail = {"stop"}   # falha do stop não é fatal
+        rc, _ = self.call(self.h.cmd_zram_disable, [], conf=str(self.zconf), systemctl="/fake/systemctl", run=self.sc)
+        self.assertEqual(rc, 0)
+        self.assertFalse(self.zconf.exists())
+        self.assertEqual(self.sc.calls, [["stop", "systemd-zram-setup@zram0.service"], ["daemon-reload"]])
+        self.zconf.write_text("[zram0]\n")
+        rc, _ = self.call(self.h.cmd_zram_disable, [], conf=str(self.zconf), systemctl="/fake/systemctl", run=self.sc)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.zconf.read_text(), "[zram0]\n")
+
+    def test_extra_arguments_exit_2(self):
+        self.assertEqual(self.call(self.h.cmd_zram_enable, ["x"], **self.en())[0], 2)
+        self.assertEqual(self.call(self.h.cmd_zram_disable, ["x"], conf=str(self.zconf), systemctl="/fake/systemctl",
+                                   run=self.sc)[0], 2)
+        self.assertEqual(self.sc.calls, [])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.h.main(["x", "zram-enable", "y"]), 2)
+            self.assertEqual(self.h.main(["x", "zram-disable", "y"]), 2)
+
+
 class Dispatch(unittest.TestCase):
     def test_main_rejects_bad_new_commands(self):
         h = load_helper()
@@ -398,11 +467,14 @@ class Dispatch(unittest.TestCase):
             tweaks.thp_set("never", None, "run")
             tweaks.thp_restore("madvise", "madvise")
             tweaks.restore_all("madvise", "defer")
+            tweaks.zram_enable()
+            tweaks.zram_disable()
         finally:
             helper.run_helper = orig
         self.assertEqual(calls, [["thermald-mode", "custom", "etc", "85"], ["thermald-mode", "stopped", "run"],
                                  ["thermald-restore"], ["thp-set", "never", "-", "run"],
-                                 ["thp-restore", "madvise", "madvise"], ["tweaks-restore-all", "madvise", "defer"]])
+                                 ["thp-restore", "madvise", "madvise"], ["tweaks-restore-all", "madvise", "defer"],
+                                 ["zram-enable"], ["zram-disable"]])
         self.assertEqual(h.validate_thermald_mode(calls[0][1:]), ("custom", "etc", 85))
         self.assertEqual(h.validate_thermald_mode(calls[1][1:]), ("stopped", "run", None))
         self.assertEqual(h.validate_thp_set(calls[3][1:]), ("never", "-", "run"))

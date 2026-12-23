@@ -6,12 +6,26 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk
 
-from .. import hardware, sysinfo
+from .. import hardware, sysinfo, tweaks
+from ..diag.collectors.system import parse_meminfo
 from ..display import layout as L
-from ..gpu import amd, nvidia
+from ..gpu import amd, helper, nvidia
+from ..tools import deps
 from ..ui.widgets import hbox, vbox
 
 OK, WARN, INFO = "✅", "⚠️", "ℹ️"
+NO_HELPER_TIP = "Rode o install.sh (helper root não instalado)."
+RAM_COMFORT_GB = 16
+ZRAM_TIP = ("zram cria um swap comprimido dentro da própria RAM (zstd, cerca de 3:1), sem usar o disco. Manualmente: "
+            "sudo apt install systemd-zram-generator; crie /etc/systemd/zram-generator.conf com [zram0] "
+            "zram-size = min(ram / 2, 8192) e compression-algorithm = zstd; depois sudo systemctl daemon-reload e "
+            "sudo systemctl start systemd-zram-setup@zram0.service.")
+
+
+def mem_total_gb(path="/proc/meminfo"):
+    """RAM total em GB (0 se não conseguir ler)."""
+    kb = parse_meminfo(sysinfo.read(path)).get("MemTotal", 0)
+    return kb / 1024 / 1024
 
 
 class KernelPanel:
@@ -47,6 +61,13 @@ class KernelPanel:
     def _btn(self, label, cb):
         b = Gtk.Button(label=label)
         b.connect("clicked", cb)
+        return b
+
+    def _helper_btn(self, label, cb):
+        b = self._btn(label, cb)
+        if not helper.helper_available():
+            b.set_sensitive(False)
+            b.set_tooltip_text(NO_HELPER_TIP)
         return b
 
     def refresh(self, rebar=False):
@@ -101,9 +122,23 @@ class KernelPanel:
         sw = sysinfo.swappiness()
         swap = sysinfo.swap_info()
         if swap["active"]:
-            self._row(INFO, f"swappiness={sw} · swap ativo ({'zram' if swap['zram'] else ', '.join(swap['devices'])})")
+            btn = None
+            if swap["zram"] and tweaks.zram_managed():
+                btn = self._helper_btn("Desativar zram", self.on_zram_disable)
+            self._row(INFO, f"swappiness={sw} · swap ativo ({'zram' if swap['zram'] else ', '.join(swap['devices'])})",
+                      button=btn)
         else:
-            self._row(WARN, f"swappiness={sw} · nenhum swap/zram ativo: com pouca RAM livre o kernel não tem onde paginar (travadas e OOM)")
+            ram = mem_total_gb()
+            if deps.status(deps.CATALOG_BY_ID["zram"]):
+                btn = self._helper_btn("Ativar zram", self.on_zram_enable)
+            else:
+                btn = self._helper_btn("Instalar zram", self.on_zram_install)
+            if ram < RAM_COMFORT_GB:
+                self._row(WARN, f"swappiness={sw} · nenhum swap/zram ativo: com pouca RAM livre o kernel não tem onde paginar (travadas e OOM)",
+                          ZRAM_TIP, btn)
+            else:
+                self._row(INFO, f"swappiness={sw} · sem swap/zram: com {ram:.0f} GB de RAM não é urgente, mas o zram "
+                                "serve de reserva para picos de memória", ZRAM_TIP, btn)
 
         if rebar:
             self._row(INFO, "Resizable BAR: verificando (vulkaninfo)…")
@@ -139,6 +174,38 @@ class KernelPanel:
         self.set_output(ok_msg if ok else f"Erro: {msg}")
         self.refresh()
         return False
+
+    def _zram_call(self, fn, ok_msg):
+        def work():
+            ok, msg = fn()
+            GLib.idle_add(self._helper_done, ok, msg, ok_msg)
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_zram_enable(self, *_):
+        self._zram_call(tweaks.zram_enable, "zram ativado (zstd, até 8 GB, prioridade 100). Persiste após reiniciar.")
+
+    def on_zram_disable(self, *_):
+        self._zram_call(tweaks.zram_disable, "zram desativado e configuração removida.")
+
+    def on_zram_install(self, *_):
+        tool = deps.CATALOG_BY_ID["zram"]
+        cmd = deps.apt_command([tool])
+        lines = [f"$ {' '.join(cmd)}"]
+        self.set_status("Instalando systemd-zram-generator…")
+        self.set_output(lines[0])
+
+        def on_line(line):
+            lines.append(line)
+            GLib.idle_add(self.set_output, "\n".join(lines[-200:]))
+
+        def work():
+            rc = deps.run_streaming(cmd, on_line)
+            if rc != 0:
+                GLib.idle_add(self._helper_done, False, f"apt terminou com código {rc}", "")
+                return
+            ok, msg = tweaks.zram_enable()
+            GLib.idle_add(self._helper_done, ok, msg, "zram instalado e ativado (zstd, até 8 GB). Persiste após reiniciar.")
+        threading.Thread(target=work, daemon=True).start()
 
     def on_load_ntsync(self, *_):
         self._helper(["modprobe-ntsync"], "Módulo ntsync carregado.")

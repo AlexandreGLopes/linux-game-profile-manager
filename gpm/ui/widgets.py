@@ -4,7 +4,7 @@ import shutil
 
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk
+from gi.repository import Gdk, Gtk
 
 RISK_BADGES = {
     "experimental": ("experimental", "#b36b00"),
@@ -26,6 +26,51 @@ def info_label(text):
     lbl.set_line_wrap(True)
     lbl.set_text(text)
     return lbl
+
+
+CARD_CSS = b"""
+.gpm-card {
+  border: 1px solid alpha(@theme_fg_color, 0.12);
+  border-radius: 8px;
+  background-color: alpha(@theme_fg_color, 0.035);
+  padding: 8px 12px;
+}
+.gpm-card-sep { margin: 4px 0 2px 0; opacity: 0.6; }
+"""
+_css_installed = False
+
+
+def install_css():
+    """Instala (uma vez) o CSS dos cartões na tela padrão. Idempotente."""
+    global _css_installed
+    if _css_installed:
+        return
+    screen = Gdk.Screen.get_default()
+    if screen is None:
+        return
+    provider = Gtk.CssProvider()
+    provider.load_from_data(CARD_CSS)
+    Gtk.StyleContext.add_provider_for_screen(screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    _css_installed = True
+
+
+def section(title, child, expanded=False):
+    """Seção recolhível em cartão. Retorna (card, expander); visibilidade vale para o card."""
+    card = vbox(0)
+    card.get_style_context().add_class("gpm-card")
+    exp = Gtk.Expander()
+    lbl = Gtk.Label()
+    lbl.set_markup(f'<span weight="bold" size="large">{html.escape(title)}</span>')
+    exp.set_label_widget(lbl)
+    body = vbox(8)
+    sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+    sep.get_style_context().add_class("gpm-card-sep")
+    body.pack_start(sep, False, False, 0)
+    body.pack_start(child, False, False, 0)
+    exp.add(body)
+    exp.set_expanded(expanded)
+    card.pack_start(exp, False, False, 0)
+    return card, exp
 
 
 def _set_visible(widget, visible):

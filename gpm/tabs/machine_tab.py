@@ -15,38 +15,41 @@ from gi.repository import Gtk
 from .amd_panel import AmdPanel
 from .kernel_panel import KernelPanel
 from .nvidia_panel import NvidiaPanel
+from ..ui.widgets import section
 
 
 class MachineTabMixin:
     def build_machine_tab(self):
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        outer.set_border_width(12)
+
         machine_scroll = Gtk.ScrolledWindow()
         machine_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-
         machine_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        machine_box.set_border_width(12)
         machine_scroll.add(machine_box)
+        outer.pack_start(machine_scroll, True, True, 0)
 
         performance_frame = self.build_performance_tab_section()
         machine_box.pack_start(performance_frame, False, False, 0)
 
         out_title = Gtk.Label(xalign=0)
         out_title.set_markup("<b>Saída dos comandos / status</b>")
-        machine_box.pack_start(out_title, False, False, 0)
+        outer.pack_start(out_title, False, False, 0)
         self.machine_output = Gtk.TextView()
         self.machine_output.set_editable(False)
         self.machine_output.set_cursor_visible(False)
         self.machine_output.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        self.machine_output.set_size_request(-1, 180)
         out_scroll = Gtk.ScrolledWindow()
         out_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        out_scroll.set_min_content_height(140)
         out_scroll.add(self.machine_output)
-        machine_box.pack_start(out_scroll, True, True, 0)
+        outer.pack_start(out_scroll, False, False, 0)
 
         self.update_performance_command_preview()
-        return machine_scroll
+        return outer
 
     def build_performance_tab_section(self):
-        performance_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        performance_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         system_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         system_box.set_border_width(8)
 
@@ -105,26 +108,17 @@ class MachineTabMixin:
         system_box.pack_start(system_buttons_box, False, False, 0)
 
         self.nvidia_panel = NvidiaPanel(self.status_label.set_text, self.set_machine_output, self.get_machine_output_text)
-        self.nvidia_expander = self._expander("NVIDIA", self.nvidia_panel.widget, expanded=True)
-        self.system_expander = self._expander("Sistema (energia)", system_box, expanded=True)
+        self.nvidia_expander, _ = section("NVIDIA", self.nvidia_panel.widget, expanded=True)
+        self.system_expander, _ = section("Sistema (energia)", system_box, expanded=True)
         self.amd_panel = AmdPanel(self.status_label.set_text, self.set_machine_output)
-        self.amd_expander = self._expander("AMD", self.amd_panel.widget, expanded=True)
+        self.amd_expander, _ = section("AMD", self.amd_panel.widget, expanded=True)
         self.kernel_panel = KernelPanel(
             self.status_label.set_text, self.set_machine_output,
             lambda: self.monitors.monitors if hasattr(self, "monitors") else [])
-        self.kernel_expander = self._expander("Kernel / sistema para jogos", self.kernel_panel.widget, expanded=True)
+        self.kernel_expander, _ = section("Kernel / sistema para jogos", self.kernel_panel.widget, expanded=True)
         for e in (self.amd_expander, self.nvidia_expander, self.system_expander, self.kernel_expander):
             performance_frame.pack_start(e, False, False, 0)
         return performance_frame
-
-    def _expander(self, title, child, expanded=False):
-        exp = Gtk.Expander()
-        lbl = Gtk.Label()
-        lbl.set_markup(f'<span weight="bold" size="large">{title}</span>')
-        exp.set_label_widget(lbl)
-        exp.add(child)
-        exp.set_expanded(expanded)
-        return exp
 
     def update_machine_vendor(self, vendor):
         """Mostra o painel do fabricante ativo (AMD ou NVIDIA/híbrido)."""

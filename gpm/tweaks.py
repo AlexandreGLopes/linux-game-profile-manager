@@ -17,6 +17,8 @@ MASK_LINKS = {"run": "/run/systemd/system/thermald.service", "etc": "/etc/system
 THP_DIR = "/sys/kernel/mm/transparent_hugepage"
 TMPFILES = "/etc/tmpfiles.d/gpm-thp.conf"
 RAPL_DOMAINS = {"mmio": "/sys/class/powercap/intel-rapl-mmio:0", "msr": "/sys/class/powercap/intel-rapl:0"}
+ZRAM_CONF = "/etc/systemd/zram-generator.conf"
+ZRAM_MARK = "# gerado pelo game-profile-manager"
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 
 THP_ENABLED = ("always", "madvise", "never")
@@ -280,3 +282,20 @@ def restore_all(enabled, defrag, rapl=None):
     if rapl is not None:
         args += [_uw(rapl[0]), _uw(rapl[1])]
     return helper.run_helper(args)
+
+
+def zram_enable():
+    return helper.run_helper(["zram-enable"])
+
+
+def zram_disable():
+    return helper.run_helper(["zram-disable"])
+
+
+def zram_managed(root="/"):
+    """True se o zram-generator.conf existe e foi criado pelo app (leitura sem root)."""
+    try:
+        with open(_p(root, ZRAM_CONF)) as fh:
+            return fh.readline().rstrip("\n") == ZRAM_MARK
+    except OSError:
+        return False

@@ -205,5 +205,17 @@ class RaplStatus(unittest.TestCase):
                           ["rapl-pl1-restore", "-", "30000000"], ["rapl-pl1-max"]])
 
 
+class ZramManaged(unittest.TestCase):
+    def test_only_marked_file_counts(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertFalse(tweaks.zram_managed(d))
+            conf = Path(d) / "etc/systemd/zram-generator.conf"
+            conf.parent.mkdir(parents=True)
+            conf.write_text("[zram0]\nzram-size = 1024\n")
+            self.assertFalse(tweaks.zram_managed(d))
+            conf.write_text("# gerado pelo game-profile-manager\n[zram0]\n")
+            self.assertTrue(tweaks.zram_managed(d))
+
+
 if __name__ == "__main__":
     unittest.main()
