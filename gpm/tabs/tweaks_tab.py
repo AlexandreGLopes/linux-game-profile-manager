@@ -49,6 +49,8 @@ GS_QUIT_TIP = ("Encerra o gnome-software (loja de aplicativos). Ele volta no pr�
 GS_DL_TIP = "A loja continua avisando que há atualizações; só baixa quando você mandar."
 GS_AUTOSTART_TIP = ("O gnome-software só abre quando você abrir a loja. Vale a partir do próximo login; use "
                     "'Fechar agora' para esta sessão.")
+GS_SEARCH_TIP = ("A busca da visão geral (tecla Super) abre o gnome-software em segundo plano para procurar aplicativos "
+                 "na loja. Isto tira a loja da busca; os aplicativos instalados continuam aparecendo.")
 GM_NOTE = ("Só vale para jogos abertos com gamemoderun no comando, como os perfis do app fazem quando o gamemode está "
            "ligado. O gamemode recarrega a configuração sozinho, sem reiniciar nada.")
 STEAM_TIP = ("A Steam inicia só com o ícone na bandeja, sem abrir a biblioteca: o steamwebhelper fica mais quieto. "
@@ -263,10 +265,14 @@ class TweaksTab:
         self.gs_auto_check = Gtk.CheckButton(label="Não iniciar com a sessão")
         self.gs_auto_check.set_tooltip_text(GS_AUTOSTART_TIP)
         self.gs_auto_check.connect("toggled", self.on_gs_auto_toggled)
+        self.gs_search_check = Gtk.CheckButton(label="Não abrir pela busca do sistema")
+        self.gs_search_check.set_tooltip_text(GS_SEARCH_TIP)
+        self.gs_search_check.set_no_show_all(True)
+        self.gs_search_check.connect("toggled", self.on_gs_search_toggled)
         self.gm_check = Gtk.CheckButton(label="Fechar o gnome-software ao abrir um jogo (gamemode)")
         self.gm_check.set_tooltip_text(GM_NOTE)
         self.gm_check.connect("toggled", self.on_gm_toggled)
-        for w in (self.gs_dl_check, self.gs_auto_check, self.gm_check):
+        for w in (self.gs_dl_check, self.gs_auto_check, self.gs_search_check, self.gm_check):
             self.gs_group.pack_start(w, False, False, 0)
         self.gs_group.pack_start(info_label(GM_NOTE), False, False, 0)
         self.gs_group.show_all()
@@ -318,6 +324,9 @@ class TweaksTab:
                 self.gs_dl_check.set_visible(dl is not None)
                 self.gs_dl_check.set_active(dl is False)
                 self.gs_auto_check.set_active(bool(gs.get("autostart_hidden")))
+                search = gs.get("search_disabled")
+                self.gs_search_check.set_visible(search is not None)
+                self.gs_search_check.set_active(bool(search))
                 self.gm_check.set_active(bool(bg.get("gm_quit_gs")))
             self.steam_check.set_active(bool(steam.get("desktop")))
             rewritten = bool(steam.get("applied")) and not steam.get("desktop")
@@ -531,6 +540,24 @@ class TweaksTab:
                     background.forget_gs_original(st)
                 return ok, msg
             self._bg_state_action("gsettings set org.gnome.software download-updates (original)", fn)
+
+    def on_gs_search_toggled(self, check):
+        if self._updating:
+            return
+        if check.get_active():
+            def fn(st):
+                already = bool(background.gs_search_disabled())   # já estava fora da busca: não é do app
+                ok, msg = background.gs_search_set(True)
+                if ok and not already:
+                    st.setdefault("background", {})["gs_search_added"] = True
+                return ok, msg
+        else:
+            def fn(st):
+                ok, msg = background.gs_search_set(False)
+                if ok:
+                    (st.get("background") or {}).pop("gs_search_added", None)
+                return ok, msg
+        self._bg_state_action("gsettings set org.gnome.desktop.search-providers disabled", fn)
 
     def on_gs_auto_toggled(self, check):
         if self._updating:

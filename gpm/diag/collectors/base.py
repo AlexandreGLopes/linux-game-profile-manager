@@ -31,11 +31,11 @@ class Collector(threading.Thread):
     def info(self, msg, data=None):
         self.session.emit(self.src, "info", msg, data)
 
-    def warn(self, key, msg, data=None, cooldown=10.0):
+    def warn(self, key, msg, data=None, cooldown=10.0, level="warn"):
         now = time.monotonic()
         if now - self._last_warn.get(key, -1e9) >= cooldown:
             self._last_warn[key] = now
-            self.session.emit(self.src, "warn", msg, data)
+            self.session.emit(self.src, level, msg, data)
 
     def sample(self, values):
         self.session.sample(self.src, values)

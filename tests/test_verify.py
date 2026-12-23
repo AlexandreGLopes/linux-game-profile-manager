@@ -111,6 +111,25 @@ class Ajustes(unittest.TestCase):
         self.assertIn("aberto manualmente", verify.check_gs_session(depois)["observed"])
         self.assertIsNone(verify.check_gs_session(tw(background={"gs": {"autostart_hidden": False}})))
 
+    def test_gs_aparece_na_sessao(self):
+        gs = {"autostart_hidden": True, "running": False, "search_disabled": False}
+        start = tw(background={"gs": gs})
+        ev = [{"src": "proc", "level": "warn", "data": {"top": [["gnome-software", 40.0]]}}]
+        self.assertEqual(verify.check_gs_session(start, [])["status"], "efetivo")
+        r = verify.check_gs_session(start, ev)
+        self.assertEqual(r["status"], "parcial")
+        self.assertIn("apareceu durante a sessão", r["observed"])
+        self.assertIn("Não abrir pela busca do sistema", r["observed"])
+        on = tw(background={"gs": dict(gs, search_disabled=True)})
+        self.assertNotIn("ative", verify.check_gs_session(on, ev)["observed"])
+        gm = tw(background={"gm_quit_gs": True, "gs": {"search_disabled": False}})
+        info = {"wrappers": [{"name": "gamemoderun", "status": "confirmado"}]}
+        end_ok = tw(background={"gs": {"running": False}})
+        self.assertEqual(verify.check_gm_quit_gs(gm, end_ok, info, None, [])["status"], "efetivo")
+        r = verify.check_gm_quit_gs(gm, end_ok, info, None, ev)
+        self.assertEqual(r["status"], "parcial")
+        self.assertIn("ative 'Não abrir", r["observed"])
+
     def test_gamemode_fecha_gs(self):
         start = tw(background={"gm_quit_gs": True, "gs": {}})
         info = {"wrappers": [{"name": "gamemoderun", "status": "confirmado"}]}

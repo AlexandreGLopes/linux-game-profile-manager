@@ -128,7 +128,10 @@ def take_snapshot(ctx=None, rebar=True):
         snap["tweaks"] = None
     try:   # só o que a verificação dos ajustes usa (o estado inteiro tem preferências da interface)
         st = state.load()
-        snap["machine_state"] = {k: st[k] for k in ("system_power_profile_previous", "nvidia_previous") if k in st}
+        snap["machine_state"] = {k: st[k] for k in ("system_power_profile_previous",) if k in st}
+        nv_prev = tweaks.nvidia_previous_current(st)   # só o registro deste boot
+        if nv_prev:
+            snap["machine_state"]["nvidia_previous"] = nv_prev
     except Exception:
         snap["machine_state"] = {}
     snap_nv = nvidia_snapshot(gpus)

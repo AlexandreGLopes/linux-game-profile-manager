@@ -264,10 +264,20 @@ class CpuPowerCollector(Collector):
         if not (self.mmio or self.msr or self.temp_path or self.pkg_path or self.core_paths):
             raise RuntimeError("sem RAPL/coretemp Intel")
         self.pl1_peak = 0.0
+        self._custom = None   # modo do thermald no snapshot de início (None até o snapshot existir)
         self.thr_streak = 0
         self.prev_t = time.monotonic()
         self.prev_pkg = sum_counts([self.pkg_path]) if self.pkg_path else 0
         self.prev_core = sum_counts(self.core_paths)
+
+    def _thermald_custom(self):
+        """True se o snapshot de início diz que o meio-termo do thermald estava ativo (lido com cache)."""
+        if self._custom is None:
+            snap = getattr(self.session, "snapshot_start", None) or {}
+            if not snap:
+                return False
+            self._custom = ((snap.get("tweaks") or {}).get("thermald") or {}).get("mode") == "custom"
+        return self._custom
 
     def tick(self):
         now = time.monotonic()
@@ -300,9 +310,13 @@ class CpuPowerCollector(Collector):
             self.pl1_peak = max(self.pl1_peak, pl1)
             if self.pl1_peak and pl1 < 0.9 * self.pl1_peak:
                 pico = self.pl1_peak
-                self.warn("pl1", f"limite de potência da CPU (PL1) baixou de {pico:.0f} W para {pl1:.0f} W "
-                                 "durante a sessão (thermald/firmware)", {"kind": "pl1", "pl1_w": pl1, "peak_w": pico},
-                          cooldown=30)
+                if self._thermald_custom():
+                    self.warn("pl1_custom", f"thermald (meio-termo) reduziu o PL1: de {pico:.0f} W para {pl1:.0f} W",
+                              {"kind": "pl1_custom", "pl1_w": pl1, "peak_w": pico}, cooldown=30, level="info")
+                else:
+                    self.warn("pl1", f"limite de potência da CPU (PL1) baixou durante a sessão: de {pico:.0f} W para "
+                                     f"{pl1:.0f} W (thermald/firmware)", {"kind": "pl1", "pl1_w": pl1, "peak_w": pico},
+                              cooldown=30)
         self.thr_streak = self.thr_streak + 1 if pkg_s else 0
         if self.thr_streak >= 3:
             graus = f"{temp:.0f}°C" if temp is not None else "temperatura desconhecida"

@@ -12,7 +12,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk
 
-from .. import hardware, state
+from .. import hardware, state, tweaks
 from ..gpu import helper, nvidia
 from ..ui.widgets import hbox, info_label, vbox
 
@@ -227,7 +227,7 @@ class NvidiaPanel:
     def _select_current_min(self):
         """Valor atual: o mínimo que o app travou na placa; sem trava, a escolha salva."""
         st = state.load()
-        locked = (st.get("nvidia_previous") or {}).get("locked")
+        locked = (tweaks.nvidia_previous_current(st) or {}).get("locked")
         want = locked[0] if locked else st.get("nvidia_game_min_clock")
         if want is not None and str(want) in [str(c) for c in self._supported]:
             self.min_combo.set_active_id(str(want))
@@ -237,7 +237,7 @@ class NvidiaPanel:
     def _on_min_changed(self, *_):
         chosen = self._chosen_min()
         st = state.load()
-        if chosen is not None and not (st.get("nvidia_previous") or {}).get("locked") \
+        if chosen is not None and not (tweaks.nvidia_previous_current(st) or {}).get("locked") \
                 and st.get("nvidia_game_min_clock") != chosen:
             st["nvidia_game_min_clock"] = chosen
             state.save(st)
@@ -280,7 +280,8 @@ class NvidiaPanel:
     def _remember(**kw):
         """Grava em nvidia_previous o valor ORIGINAL (não sobrescreve em cliques repetidos)."""
         st = state.load()
-        prev = st.get("nvidia_previous") or {}
+        prev = tweaks.nvidia_previous_current(st) or {}
+        prev["boot_id"] = tweaks.read_boot_id()
         for k, v in kw.items():
             if k == "locked" or k not in prev:
                 prev[k] = v
@@ -304,7 +305,7 @@ class NvidiaPanel:
                         after=(lambda: self._remember(power_limit=float(prev))) if prev is not None else None)
 
     def on_restore(self, *_):
-        prev = state.load().get("nvidia_previous") or {}
+        prev = tweaks.nvidia_previous_current(state.load()) or {}
         watts = int(round(prev["power_limit"])) if prev.get("power_limit") is not None else None
 
         def clear():

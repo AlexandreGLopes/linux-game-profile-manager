@@ -205,6 +205,51 @@ class GnomeSoftware(Base):
         self.assertIsNone(bg.gs_original(st))
 
 
+class GsSearch(Base):
+    GET = ("gsettings", "get", "org.gnome.desktop.search-providers", "disabled")
+
+    def test_parse(self):
+        self.assertIs(bg.gs_search_disabled(make_run({self.GET: (0, "@as []\n")})), False)
+        self.assertIs(bg.gs_search_disabled(make_run({self.GET: (0, "['a.desktop', 'org.gnome.Software.desktop']\n")})), True)
+        self.assertIsNone(bg.gs_search_disabled(make_run()))   # sem schema
+
+    def _run(self, current, calls):
+        def run(cmd, **kw):
+            calls.append(list(cmd))
+            if tuple(cmd) == self.GET:
+                return subprocess.CompletedProcess(cmd, 0, current + "\n", "")
+            return subprocess.CompletedProcess(cmd, 0 if cmd[1] == "set" else 1, "", "")
+        return run
+
+    def test_set_preserves_others(self):
+        calls = []
+        self.assertTrue(bg.gs_search_set(True, self._run("['a.desktop']", calls))[0])
+        self.assertEqual(calls[-1][3:], ["disabled", "['a.desktop', 'org.gnome.Software.desktop']"])
+        both = self._run("['org.gnome.Software.desktop', 'a.desktop']", calls)
+        bg.gs_search_set(True, both)   # sem duplicar
+        self.assertEqual(calls[-1][-1], "['org.gnome.Software.desktop', 'a.desktop']")
+        bg.gs_search_set(False, both)
+        self.assertEqual(calls[-1][-1], "['a.desktop']")
+        bg.gs_search_set(False, self._run("['org.gnome.Software.desktop']", calls))
+        self.assertEqual(calls[-1][-1], "@as []")
+        bg.gs_search_set(True, self._run("@as []", calls))
+        self.assertEqual(calls[-1][-1], "['org.gnome.Software.desktop']")
+        self.assertFalse(bg.gs_search_set(True, make_run())[0])
+
+    def test_restore_only_if_added_by_app(self):
+        calls = []
+        run = self._run("['org.gnome.Software.desktop']", calls)
+        bg.background_restore_all(self.home, run, {})
+        self.assertFalse(any(c[1] == "set" for c in calls))
+        st = {"background": {"gs_search_added": True}}
+        bg.background_restore_all(self.home, run, st)
+        self.assertTrue(any(c[1] == "set" and c[-1] == "@as []" for c in calls))
+
+    def test_summary(self):
+        status = {"background": {"gs": {"search_disabled": True}}}
+        self.assertIn("gnome-software fora da busca", tweaks.active_summary(status))
+
+
 class RestoreAll(Base):
     def test_continues_after_failure(self):
         self.put(self.home, bg.STEAM_DESKTOP_USER, bg.add_silent(STEAM))
@@ -237,7 +282,8 @@ class Summary(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t, mock.patch("shutil.which", return_value=None):
             st = bg.background_status(t, make_run(), t)
         self.assertEqual(st["gs"], {"installed": False, "running": False, "download_updates": None,
-                                    "autostart_hidden": False, "started_at": None, "autostart_mtime": None})
+                                    "autostart_hidden": False, "started_at": None, "autostart_mtime": None,
+                                    "search_disabled": None})
         self.assertFalse(st["gm_quit_gs"])
 
 

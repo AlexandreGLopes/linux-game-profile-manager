@@ -29,6 +29,7 @@ MAIN_GROUP = "[Desktop Entry]"
 GS_SCHEMA, GS_KEY = "org.gnome.software", "download-updates"
 HTMLCACHE_DIRS = ("Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/DawnGraphiteCache",
                   "Default/DawnWebGPUCache", "GrShaderCache", "GraphiteDawnCache", "ShaderCache")
+SEARCH_SCHEMA, SEARCH_KEY, GS_DESKTOP_ID = "org.gnome.desktop.search-providers", "disabled", "org.gnome.Software.desktop"
 GS_MINIMAL = f"[Desktop Entry]\nType=Application\nName=GNOME Software\nHidden=true\n{MARK_LINE}\n"
 
 
@@ -278,6 +279,40 @@ def gs_original(state_dict):
 def forget_gs_original(state_dict):
     (state_dict.get("background") or {}).pop("gs_download_updates_original", None)
     return state_dict
+
+
+def _search_list(run):
+    """Lista de provedores de busca desativados (formato GVariant '@as []' ou \"['a', 'b']\"), ou None sem schema."""
+    res = _run(run, ["gsettings", "get", SEARCH_SCHEMA, SEARCH_KEY])
+    if res is None or res.returncode != 0:
+        return None
+    return re.findall(r"'((?:[^'\\]|\\.)*)'", res.stdout or "")
+
+
+def _search_format(items):
+    return "@as []" if not items else "[" + ", ".join("'" + i.replace("\\", "\\\\").replace("'", "\\'") + "'" for i in items) + "]"
+
+
+def gs_search_disabled(run=subprocess.run):
+    """True se o gnome-software está fora da busca do sistema; None se a schema não existe."""
+    items = _search_list(run)
+    return None if items is None else GS_DESKTOP_ID in items
+
+
+def gs_search_set(disable, run=subprocess.run):
+    """Acrescenta (disable=True) ou remove o gnome-software da lista de provedores desativados, sem mexer nos outros."""
+    items = _search_list(run)
+    if items is None:
+        return False, "schema de busca do sistema indisponível."
+    if disable:
+        if GS_DESKTOP_ID not in items:
+            items.append(GS_DESKTOP_ID)
+    else:
+        items = [i for i in items if i != GS_DESKTOP_ID]
+    res = _run(run, ["gsettings", "set", SEARCH_SCHEMA, SEARCH_KEY, _search_format(items)])
+    if res is None or res.returncode != 0:
+        return False, ((res.stderr or "").strip() if res else "") or "gsettings falhou."
+    return True, "gnome-software fora da busca do sistema." if disable else "gnome-software volta à busca do sistema."
 
 
 def gs_autostart_hidden(home=None):
@@ -540,7 +575,8 @@ def htmlcache_clear(home=None, run=subprocess.run):
 def background_status(home=None, run=subprocess.run, sys_root="/"):
     return {"gs": {"installed": gs_installed(run, sys_root), "running": gs_running(run),
                    "download_updates": gs_download_updates(run), "autostart_hidden": gs_autostart_hidden(home),
-                   "started_at": gs_started_at(run), "autostart_mtime": gs_autostart_mtime(home)},
+                   "started_at": gs_started_at(run), "autostart_mtime": gs_autostart_mtime(home),
+                   "search_disabled": gs_search_disabled(run)},
             "steam_silent": steam_silent_status(home),
             "gm_quit_gs": gm_block_present(home)}
 
@@ -560,6 +596,8 @@ def background_restore_all(home, run, state_dict):
         res = gs_set_download_updates(orig, run)
         gs_failed = not res[0]
         step(res)
+    if (state_dict.get("background") or {}).get("gs_search_added") and gs_search_disabled(run):
+        step(gs_search_set(False, run))   # só remove o item se foi o app que acrescentou
     step(gs_autostart_disable_restore(home))
     step(steam_silent_restore(home))
     step(gm_restore(home, state_dict))

@@ -184,6 +184,15 @@ class RaplStatus(unittest.TestCase):
         self.assertEqual(tweaks.read_boot_id(str(self.root)), "boot-A")
         self.assertEqual(tweaks.read_boot_id(str(self.root / "nada")), "")
 
+    def test_nvidia_previous_current(self):
+        root = str(self.root)
+        st = {"nvidia_previous": {"power_limit": 60.0, "boot_id": "boot-A"}}
+        self.assertEqual(tweaks.nvidia_previous_current(st, root), st["nvidia_previous"])
+        st["nvidia_previous"]["boot_id"] = "boot-B"
+        self.assertIsNone(tweaks.nvidia_previous_current(st, root))
+        self.assertIsNone(tweaks.nvidia_previous_current({"nvidia_previous": {"power_limit": 60.0}}, root))
+        self.assertIsNone(tweaks.nvidia_previous_current({}, root))
+
     def test_raised_and_summary(self):
         st = {}
         tweaks.remember_rapl_original(st, self.status(), "boot-A")

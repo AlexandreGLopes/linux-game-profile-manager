@@ -110,7 +110,33 @@ def check_gs_updates(snap_start, snap_end):
                  "desligado no início e no fim" if ok else "voltou a baixar atualizações", "efetivo" if ok else "parcial")
 
 
-def check_gs_session(snap_start):
+def gs_seen_in_session(events):
+    """True se o gnome-software apareceu num aviso 'proc' (processos fora do jogo usando CPU) durante a sessão."""
+    for e in events or []:
+        if e.get("src") != "proc":
+            continue
+        top = (e.get("data") or {}).get("top") or []
+        if any(isinstance(t, (list, tuple)) and t and t[0] == "gnome-software" for t in top):
+            return True
+    return False
+
+
+def _gs_seen_downgrade(item, snap_start, events):
+    """Início e fim fechados não bastam: se o gnome-software apareceu durante a sessão, o resultado é parcial."""
+    if item is None or item["status"] not in ("efetivo", "nao_verificavel") or not gs_seen_in_session(events):
+        return item
+    obs = "apareceu durante a sessão (aberto pela busca do sistema ou pela loja)"
+    if _gs(snap_start).get("search_disabled") is False:
+        obs += "; ative 'Não abrir pela busca do sistema'"
+    item["observed"], item["status"] = obs, "parcial"
+    return item
+
+
+def check_gs_session(snap_start, events=None):
+    return _gs_seen_downgrade(_check_gs_session(snap_start), snap_start, events)
+
+
+def _check_gs_session(snap_start):
     gs = _gs(snap_start)
     if not gs.get("autostart_hidden"):
         return None
@@ -128,7 +154,11 @@ def check_gs_session(snap_start):
                  "rodando (aberto manualmente ou por outro programa)", "parcial")
 
 
-def check_gm_quit_gs(snap_start, snap_end, launch_info, session_started=None):
+def check_gm_quit_gs(snap_start, snap_end, launch_info, session_started=None, events=None):
+    return _gs_seen_downgrade(_check_gm_quit_gs(snap_start, snap_end, launch_info, session_started), snap_start, events)
+
+
+def _check_gm_quit_gs(snap_start, snap_end, launch_info, session_started=None):
     bg = _tw(snap_start).get("background") or {}
     if not bg.get("gm_quit_gs"):
         return None
@@ -326,8 +356,8 @@ def build_checks(snap_start, snap_end, launch_info, probe, stats, events, state_
         check_pl1_max(snap_start, stats),
         check_thp(snap_start, snap_end),
         check_gs_updates(snap_start, snap_end),
-        check_gs_session(snap_start),
-        check_gm_quit_gs(snap_start, snap_end, launch_info, session_started),
+        check_gs_session(snap_start, events),
+        check_gm_quit_gs(snap_start, snap_end, launch_info, session_started, events),
         check_steam_silent(snap_start, probe),
         check_zram(snap_start),
         check_power_profile(snap_start, state),

@@ -133,6 +133,16 @@ def read_boot_id(root="/"):
         return ""
 
 
+def nvidia_previous_current(state_dict, root="/"):
+    """nvidia_previous só se gravado neste boot (o limite e o travamento de clock da NVIDIA voltam ao padrão a cada
+    boot). Registro sem boot_id (anterior a esta regra) conta como de outro boot."""
+    prev = (state_dict or {}).get("nvidia_previous")
+    boot = read_boot_id(root)
+    if not prev or not boot or prev.get("boot_id") != boot:
+        return None
+    return prev
+
+
 def rapl_status(root="/", state_dict=None):
     """PL1 (RAPL Intel) por domínio, o efetivo (menor), o máximo e se está abaixo dele. Leitura sem root."""
     domains = {}
@@ -200,6 +210,8 @@ def active_summary(status):
         items.append("gnome-software sem baixar atualizações")
     if gs.get("autostart_hidden"):
         items.append("gnome-software fora da sessão")
+    if gs.get("search_disabled"):
+        items.append("gnome-software fora da busca")
     if (bg.get("steam_silent") or {}).get("desktop"):
         items.append("Steam abre na bandeja")
     if bg.get("gm_quit_gs"):

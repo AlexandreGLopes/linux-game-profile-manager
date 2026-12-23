@@ -572,6 +572,32 @@ class CpuPowerCollectorTest(unittest.TestCase):
             self.assertIn("de 45 W para 25 W", c.session.events[-1]["msg"])
             self.assertEqual(c.session.latest["cpupower"]["pl1_w"], 25.0)
 
+    def test_pl1_text_groups_by_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c = self._make(tmp, mmio=[("long_term", 45000000), ("short_term", 64000000)])
+            c.tick()
+            self._set_pl1(tmp, 38)
+            c.tick()
+            a = c.session.events[-1]["msg"]
+            self._set_pl1(tmp, 27)
+            c._last_warn.clear()
+            c.tick()
+            b = c.session.events[-1]["msg"]
+            self.assertNotEqual(a, b)
+            self.assertEqual(report.warn_group_key(a), report.warn_group_key(b))
+
+    def test_pl1_custom_mode_is_info(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c = self._make(tmp, mmio=[("long_term", 45000000), ("short_term", 64000000)])
+            c.session.snapshot_start = {"tweaks": {"thermald": {"mode": "custom"}}}
+            c.tick()
+            self._set_pl1(tmp, 30)
+            c.tick()
+            ev = c.session.events[-1]
+            self.assertEqual((ev["level"], ev["data"]["kind"]), ("info", "pl1_custom"))
+            self.assertIn("meio-termo", ev["msg"])
+            self.assertEqual(self._kinds(c), [])
+
     def test_throttle_warns_only_after_three_ticks(self):
         with tempfile.TemporaryDirectory() as tmp:
             c = self._make(tmp, temp=90000, pkg_throttle=[0], core_throttle=[0])
@@ -956,6 +982,13 @@ class MeioTermo(unittest.TestCase):
         a = self.limit(snap=snap)
         self.assertIn("parado nesta sessão", a["why"])
         self.assertIn("O thermald estava parado", a["action"])
+
+
+class SystemProcsIbus(unittest.TestCase):
+    def test_ibus_is_system(self):
+        from gpm.diag import rules
+        for n in ("ibus-daemon", "ibus-x11", "ibus-extension-gtk3", "ibus-engine-simple"):
+            self.assertIn(n, rules.SYSTEM_PROCS)
 
 
 class WarnKey(unittest.TestCase):

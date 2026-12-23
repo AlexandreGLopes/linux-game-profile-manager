@@ -5,7 +5,8 @@ from . import launch as launch_mod
 
 # processos da sessão gráfica: não faz sentido recomendar "feche o Xorg"
 SYSTEM_PROCS = {"Xorg", "Xwayland", "gnome-shell", "kwin_x11", "kwin_wayland", "plasmashell", "pipewire",
-                "pipewire-pulse", "wireplumber", "pulseaudio", "systemd", "kworker", "irq", "nvidia-smi"}
+                "pipewire-pulse", "wireplumber", "pulseaudio", "systemd", "kworker", "irq", "nvidia-smi", "ibus-daemon", "ibus-x11", "ibus-extension-gtk3",
+                "ibus-engine-simple"}
 
 # processos necessários para o jogo rodar: não adianta recomendar fechar
 STEAM_PROCS = {"steam"}
