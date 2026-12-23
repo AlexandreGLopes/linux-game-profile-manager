@@ -12,7 +12,7 @@ from gi.repository import Gio, GLib, Gtk
 
 from .. import background, state, tweaks
 from ..gpu import helper
-from ..ui.widgets import hbox, info_label, section, vbox
+from ..ui.widgets import hbox, info_label, output_paned, section, vbox
 
 INTRO = ("Ajustes do sistema (thermald, limite de potência PL1 da CPU e THP) que valem na hora, sem reiniciar. Por "
          "padrão duram até reiniciar; marque 'manter após reiniciar' para o sistema reaplicar no boot (o PL1 vale "
@@ -86,13 +86,10 @@ class TweaksTab:
         self._cache_busy = False
         self._cache_size = 0
         self.status = tweaks.tweaks_status()
-        self.widget = vbox(6)
-        self.widget.set_border_width(12)
         content_scroll = Gtk.ScrolledWindow()
         content_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         box = vbox(10)
         content_scroll.add(box)
-        self.widget.pack_start(content_scroll, True, True, 0)
 
         box.pack_start(info_label(INTRO), False, False, 0)
         row = hbox(8)
@@ -138,15 +135,17 @@ class TweaksTab:
 
         out_title = Gtk.Label(xalign=0)
         out_title.set_markup("<b>Saída dos comandos / status</b>")
-        self.widget.pack_start(out_title, False, False, 0)
+        out_box = vbox(6)
+        out_box.pack_start(out_title, False, False, 0)
         self.output = Gtk.TextView()
         self.output.set_editable(False)
         self.output.set_cursor_visible(False)
         self.output.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         scroll = Gtk.ScrolledWindow()
-        scroll.set_min_content_height(140)
+        scroll.set_min_content_height(50)
         scroll.add(self.output)
-        self.widget.pack_start(scroll, False, False, 0)
+        out_box.pack_start(scroll, True, True, 0)
+        self.widget = output_paned(content_scroll, out_box, "ui_output_h2_tweaks")
 
         self.widget.connect("map", lambda *_: self.refresh())
         self.refresh()

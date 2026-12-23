@@ -4,7 +4,9 @@ import shutil
 
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gdk, Gtk
+from gi.repository import Gdk, GLib, GObject, Gtk
+
+from .. import state
 
 RISK_BADGES = {
     "experimental": ("experimental", "#b36b00"),
@@ -241,3 +243,70 @@ class SectionWidget:
     def set_state(self, visible, sensitive):
         _set_visible(self.expander, visible)
         self.expander.set_sensitive(sensitive)
+
+
+_NO_SCROLL_TYPES = (Gtk.ComboBox, Gtk.SpinButton, Gtk.Range)
+_no_scroll_installed = False
+
+
+def _block_scroll(widget, _event):
+    """Impede o handler de classe de tratar a roda; o evento sobe para o ScrolledWindow."""
+    widget.stop_emission_by_name("scroll-event")
+    return False
+
+
+def _on_realize_hook(widget, *_):
+    if isinstance(widget, _NO_SCROLL_TYPES) and not getattr(widget, "_gpm_no_scroll", False):
+        widget._gpm_no_scroll = True
+        widget.connect("scroll-event", _block_scroll)
+    return True
+
+
+def install_no_scroll_inputs():
+    """Impede que a roda do mouse altere combos, spins e escalas. Idempotente."""
+    global _no_scroll_installed
+    if _no_scroll_installed:
+        return
+    _no_scroll_installed = True
+    GObject.add_emission_hook(Gtk.Widget, "realize", _on_realize_hook)
+
+
+def output_paned(content, output_box, state_key, default_h=80):
+    """Paned vertical: conteúdo em cima, saída embaixo com altura ajustável e lembrada."""
+    try:
+        saved = int(state.get(state_key, default_h))
+    except (TypeError, ValueError):
+        saved = default_h
+    height = max(50, min(600, saved))
+
+    paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
+    paned.set_wide_handle(True)
+    paned.set_border_width(12)
+    paned.pack1(content, True, False)
+    paned.pack2(output_box, False, False)
+
+    ctl = {"ready": False, "timer": 0}
+
+    def save():
+        ctl["timer"] = 0
+        out_h = paned.get_allocated_height() - 2 * 12 - paned.get_position()
+        state.set_key(state_key, max(50, min(600, out_h)))
+        return False
+
+    def on_position(*_):
+        if not ctl["ready"]:
+            return
+        if ctl["timer"]:
+            GLib.source_remove(ctl["timer"])
+        ctl["timer"] = GLib.timeout_add(500, save)
+
+    def on_allocate(widget, alloc):
+        if alloc.height <= 1:
+            return
+        paned.disconnect(ctl["alloc_id"])
+        paned.set_position(max(0, alloc.height - 2 * 12 - height))
+        ctl["ready"] = True
+
+    paned.connect("notify::position", on_position)
+    ctl["alloc_id"] = paned.connect("size-allocate", on_allocate)
+    return paned

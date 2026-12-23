@@ -15,38 +15,35 @@ from gi.repository import Gtk
 from .amd_panel import AmdPanel
 from .kernel_panel import KernelPanel
 from .nvidia_panel import NvidiaPanel
-from ..ui.widgets import section
+from ..ui.widgets import output_paned, section
 
 
 class MachineTabMixin:
     def build_machine_tab(self):
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        outer.set_border_width(12)
-
         machine_scroll = Gtk.ScrolledWindow()
         machine_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         machine_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         machine_scroll.add(machine_box)
-        outer.pack_start(machine_scroll, True, True, 0)
 
         performance_frame = self.build_performance_tab_section()
         machine_box.pack_start(performance_frame, False, False, 0)
 
         out_title = Gtk.Label(xalign=0)
         out_title.set_markup("<b>Saída dos comandos / status</b>")
-        outer.pack_start(out_title, False, False, 0)
+        out_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        out_box.pack_start(out_title, False, False, 0)
         self.machine_output = Gtk.TextView()
         self.machine_output.set_editable(False)
         self.machine_output.set_cursor_visible(False)
         self.machine_output.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         out_scroll = Gtk.ScrolledWindow()
         out_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        out_scroll.set_min_content_height(140)
+        out_scroll.set_min_content_height(50)
         out_scroll.add(self.machine_output)
-        outer.pack_start(out_scroll, False, False, 0)
+        out_box.pack_start(out_scroll, True, True, 0)
 
         self.update_performance_command_preview()
-        return outer
+        return output_paned(machine_scroll, out_box, "ui_output_h2_machine")
 
     def build_performance_tab_section(self):
         performance_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
