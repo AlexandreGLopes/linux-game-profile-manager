@@ -1,4 +1,4 @@
-"""Aba Ajustes: thermald (controle térmico da CPU) e THP, com reversão completa.
+"""Aba Ajustes: thermald (controle térmico da CPU), PL1 da CPU e THP, com reversão completa.
 
 Leitura sem root (gpm.tweaks.tweaks_status); toda escrita passa pelo helper root (pkexec) numa thread.
 O padrão é valer até reiniciar; 'Manter após reiniciar' grava de forma permanente.
@@ -13,10 +13,19 @@ from .. import state, tweaks
 from ..gpu import helper
 from ..ui.widgets import hbox, info_label, vbox
 
-INTRO = ("Ajustes do sistema que valem na hora, sem reiniciar. Por padrão duram até reiniciar; marque "
-         "'manter após reiniciar' para o sistema reaplicar no boot. 'Restaurar tudo' desfaz tudo o que esta aba mudou.")
+INTRO = ("Ajustes do sistema (thermald, limite de potência PL1 da CPU e THP) que valem na hora, sem reiniciar. Por "
+         "padrão duram até reiniciar; marque 'manter após reiniciar' para o sistema reaplicar no boot (o PL1 vale "
+         "sempre só até reiniciar). 'Restaurar tudo' desfaz tudo o que esta aba mudou.")
 NO_HELPER_TIP = "Rode o install.sh (helper root não instalado)."
 OUTRO_WARN = "O thermald foi alterado fora do app (sem --adaptive). 'Restaurar' remove só o que o app criou."
+PL1_TEXT = ("O PL1 é a potência que a CPU pode sustentar por tempo longo. Alguns notebooks voltam do boot com o PL1 "
+            "abaixo do máximo (modo econômico do firmware), e a CPU fica presa em clock baixo mesmo fria. Subir até o "
+            "máximo aumenta calor e ruído da ventoinha; a proteção por temperatura do processador continua ativa. O "
+            "firmware ou o thermald --adaptive podem baixar o PL1 de novo durante o jogo: o diagnóstico avisa quando "
+            "isso acontece. Não persiste: o firmware redefine o valor a cada boot.")
+PL1_MAX_TIP = ("Sobe o limite de potência sustentada da CPU até o máximo que o processador aceita. "
+               "Vale até reiniciar.")
+PL1_NO_ORIG_TIP = "Sem valor original salvo neste boot: nada para restaurar."
 THP_TEXT = ("defer: o kernel compacta memória em segundo plano em vez de travar quem pediu memória "
             "(menos stalls em jogos). Vale na hora.")
 
@@ -48,7 +57,7 @@ class TweaksTab:
         box.pack_start(info_label(INTRO), False, False, 0)
         row = hbox(8)
         self.persist_check = Gtk.CheckButton(label="Manter após reiniciar")
-        self.persist_check.set_tooltip_text("Vale para os botões Aplicar das duas seções: o sistema reaplica o ajuste no boot.")
+        self.persist_check.set_tooltip_text("Vale para os botões Aplicar do thermald e do THP: o sistema reaplica o ajuste no boot. O PL1 vale sempre até reiniciar.")
         self.restore_all_btn = Gtk.Button(label="Restaurar tudo")
         self.restore_all_btn.connect("clicked", self.on_restore_all)
         row.pack_start(self.persist_check, False, False, 0)
@@ -63,6 +72,13 @@ class TweaksTab:
         self.thermald_box.set_border_width(8)
         self._build_thermald()
         box.pack_start(self._expander("thermald (controle térmico da CPU)", self.thermald_box), False, False, 0)
+
+        self.pl1_available = bool((self.status.get("rapl") or {}).get("available"))
+        if self.pl1_available:
+            self.pl1_box = vbox(6)
+            self.pl1_box.set_border_width(8)
+            self._build_pl1()
+            box.pack_start(self._expander("Limite de potência da CPU (PL1)", self.pl1_box), False, False, 0)
 
         self.thp_box = vbox(6)
         self.thp_box.set_border_width(8)
@@ -142,6 +158,21 @@ class TweaksTab:
         row.pack_start(self.thermald_apply, False, False, 0)
         self.thermald_box.pack_start(row, False, False, 0)
 
+    def _build_pl1(self):
+        self.pl1_state = Gtk.Label(xalign=0)
+        self.pl1_state.set_line_wrap(True)
+        self.pl1_state.set_selectable(True)
+        self.pl1_box.pack_start(self.pl1_state, False, False, 0)
+        self.pl1_max_btn = Gtk.Button(label="PL1 no máximo")
+        self.pl1_max_btn.connect("clicked", self.on_pl1_max)
+        self.pl1_restore = Gtk.Button(label="Restaurar PL1")
+        self.pl1_restore.connect("clicked", self.on_pl1_restore)
+        row = hbox(8)
+        row.pack_start(self.pl1_max_btn, False, False, 0)
+        row.pack_start(self.pl1_restore, False, False, 0)
+        self.pl1_box.pack_start(row, False, False, 0)
+        self.pl1_box.pack_start(info_label(PL1_TEXT), False, False, 0)
+
     def _build_thp(self):
         self.thp_state = Gtk.Label(xalign=0)
         self.thp_state.set_selectable(True)
@@ -185,6 +216,17 @@ class TweaksTab:
             if mode == "custom" and th["custom_temp_c"]:
                 self.temp_spin.set_value(th["custom_temp_c"])
             self.thermald_warn.set_visible(mode == "outro")
+        if self.pl1_available:
+            rapl = st.get("rapl") or {}
+            if rapl.get("effective_w") is not None:
+                text = f"PL1 atual: {rapl['effective_w']:.0f} W"
+                if rapl.get("max_w") is not None:
+                    text += f" (máximo {rapl['max_w']:.0f} W)"
+                if rapl.get("raised"):
+                    text += " · no máximo até reiniciar"
+                elif rapl.get("below_max"):
+                    text += " · abaixo do máximo"
+                self.pl1_state.set_text(text)
         thp = st["thp"]
         self.thp_state.set_text(f"enabled={thp['enabled']} · defrag={thp['defrag']} · "
                                 + ("permanente" if thp["persist"] else "até reiniciar"))
@@ -202,6 +244,17 @@ class TweaksTab:
         for b in buttons:
             b.set_sensitive(sens)
             b.set_tooltip_text(None if ok else NO_HELPER_TIP)
+        if self.pl1_available:
+            rapl = self.status.get("rapl") or {}
+            has_pl1 = tweaks.rapl_original(state.load(), tweaks.read_boot_id()) is not None
+            for b in (self.pl1_max_btn, self.pl1_restore):
+                b.set_sensitive(sens)
+                b.set_tooltip_text(None if ok else NO_HELPER_TIP)
+            if ok:
+                self.pl1_max_btn.set_tooltip_text(PL1_MAX_TIP)
+                self.pl1_max_btn.set_sensitive(sens and bool(rapl.get("below_max")))
+                self.pl1_restore.set_tooltip_text(None if has_pl1 else PL1_NO_ORIG_TIP)
+                self.pl1_restore.set_sensitive(sens and has_pl1)
         if ok and not has_orig:
             self.thp_restore.set_sensitive(False)
             self.thp_restore.set_tooltip_text("Sem valor original salvo: nada para restaurar.")
@@ -273,6 +326,28 @@ class TweaksTab:
         self._run(f"thp-restore {orig[0]} {orig[1]}", lambda: tweaks.thp_restore(*orig),
                   f"THP restaurado: enabled={orig[0]}, defrag={orig[1]}.", after=self._forget_thp)
 
+    def on_pl1_max(self, *_):
+        rapl = tweaks.rapl_status()
+        if not rapl["available"]:
+            return
+        st = state.load()
+        tweaks.remember_rapl_original(st, rapl, tweaks.read_boot_id())
+        state.save(st)
+        mx = f"{rapl['max_w']:.0f}" if rapl.get("max_w") is not None else "?"
+        self._run("rapl-pl1-max", tweaks.rapl_pl1_max, f"PL1 no máximo ({mx} W) até reiniciar.")
+
+    def _forget_pl1(self):
+        st = state.load()
+        tweaks.forget_rapl_original(st)
+        state.save(st)
+
+    def on_pl1_restore(self, *_):
+        orig = tweaks.rapl_original(state.load(), tweaks.read_boot_id())
+        if orig is None:
+            return
+        self._run(f"rapl-pl1-restore {orig[0] or '-'} {orig[1] or '-'}", lambda: tweaks.rapl_pl1_restore(*orig),
+                  "PL1 restaurado ao valor original deste boot.", after=self._forget_pl1)
+
     def on_restore_all(self, *_):
         orig = tweaks.thp_original(state.load())
         note = ""
@@ -283,5 +358,11 @@ class TweaksTab:
         if orig[0] not in tweaks.THP_ENABLED or orig[1] not in tweaks.THP_DEFRAG:
             self.set_status("Ajustes: não consegui ler o estado do THP.")
             return
-        self._run(f"tweaks-restore-all {orig[0]} {orig[1]}", lambda: tweaks.restore_all(*orig),
-                  "Tudo restaurado." + note, after=self._forget_thp)
+        rapl = tweaks.rapl_original(state.load(), tweaks.read_boot_id())
+
+        def after():
+            self._forget_thp()
+            if rapl is not None:
+                self._forget_pl1()
+        label = f"tweaks-restore-all {orig[0]} {orig[1]}" + (f" {rapl[0] or '-'} {rapl[1] or '-'}" if rapl else "")
+        self._run(label, lambda: tweaks.restore_all(*orig, rapl=rapl), "Tudo restaurado." + note, after=after)

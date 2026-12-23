@@ -652,6 +652,91 @@ class CpuStuckRuleTest(unittest.TestCase):
         self.assertIsNone(report.cpu_freq_stats({"game": rings["game"][:10], "cpu": rings["cpu"]}, 4900))
 
 
+class Pl1LimitTest(unittest.TestCase):
+    @staticmethod
+    def _cp(mmio=None, msr=None, thermald=None):
+        d = lambda pl1, mx: {"pl1_w": pl1, "pl2_w": 64.0, **({"pl1_max_w": mx} if mx else {})}  # noqa: E731
+        return {"rapl_mmio": d(*mmio) if mmio else None, "rapl_msr": d(*msr) if msr else None,
+                "thermald": thermald, "max_mhz": 4900}
+
+    def test_read_rapl_max(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_sysfs(tmp, mmio=[("long_term", 20000000), ("short_term", 64000000)])
+            base = Path(tmp) / "class/powercap/intel-rapl-mmio:0"
+            self.assertEqual(system.read_rapl("intel-rapl-mmio:0", tmp), {"pl1_w": 20.0, "pl2_w": 64.0})
+            (base / "constraint_0_max_power_uw").write_text("45000000\n")
+            (base / "constraint_1_max_power_uw").write_text("64000000\n")   # o short_term não ganha máximo
+            self.assertEqual(system.read_rapl("intel-rapl-mmio:0", tmp),
+                             {"pl1_w": 20.0, "pl2_w": 64.0, "pl1_max_w": 45.0})
+            (base / "constraint_0_max_power_uw").write_text("0\n")
+            self.assertNotIn("pl1_max_w", system.read_rapl("intel-rapl-mmio:0", tmp))
+
+    def test_collector_does_not_record_max(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_sysfs(tmp, mmio=[("long_term", 20000000), ("short_term", 64000000)])
+            (Path(tmp) / "class/powercap/intel-rapl-mmio:0/constraint_0_max_power_uw").write_text("45000000\n")
+            c = system.CpuPowerCollector(Session(collectors=[]))
+            c.root = tmp
+            c.setup()
+            c.tick()
+            self.assertEqual(c.session.latest["cpupower"]["pl1_w"], 20.0)
+            self.assertNotIn("pl1_max_w", c.session.latest["cpupower"])
+
+    def test_pl1_limit(self):
+        from gpm.diag import rules
+        self.assertEqual(rules.pl1_limit(self._cp((20.0, 45.0), (55.0, 45.0))),
+                         {"effective_w": 20.0, "max_w": 45.0, "low": True})
+        r = rules.pl1_limit(self._cp((45.0, 45.0), (200.0, 45.0)))
+        self.assertEqual((r["effective_w"], r["low"]), (45.0, False))
+        self.assertIsNone(rules.pl1_limit(self._cp((20.0, None), (55.0, None))))
+        self.assertIsNone(rules.pl1_limit(None))
+        r = rules.pl1_limit(self._cp(mmio=(20.0, 45.0)))
+        self.assertEqual((r["effective_w"], r["max_w"], r["low"]), (20.0, 45.0, True))
+
+    def _recs(self, cp, stuck=True):
+        from gpm.diag import rules
+        cf = {"gameplay_max_mhz_p50": 2100 if stuck else 4500, "max_mhz": 4900, "gpu_busy_p50": 64}
+        return rules.build_recommendations([], {"cpu_power": cp}, cpu_freq=cf)
+
+    def test_stuck_rule_with_low_pl1(self):
+        recs = self._recs(self._cp((20.0, 45.0), (55.0, 45.0), {"active": True, "adaptive": True}))
+        self.assertEqual(len(recs), 1)
+        self.assertIn("CPU presa", recs[0]["title"])
+        self.assertTrue(recs[0]["why"].startswith("O FPS fica limitado pela CPU. O limite de potência da CPU (PL1)"))
+        self.assertIn("20 W", recs[0]["why"])
+        self.assertIn("45 W", recs[0]["why"])
+        self.assertIn("PL1 no máximo", recs[0]["action"])
+        self.assertIn("--adaptive também pode baixar o PL1", recs[0]["action"])
+        recs = self._recs(self._cp((20.0, 45.0), (55.0, 45.0), {"active": True, "adaptive": False}))
+        self.assertNotIn("--adaptive", recs[0]["action"])
+
+    def test_own_recommendation_when_not_stuck(self):
+        recs = self._recs(self._cp((20.0, 45.0), (55.0, 45.0)), stuck=False)
+        self.assertEqual([r["title"] for r in recs], ["Limite de potência da CPU abaixo do máximo (PL1 20 W de 45 W)"])
+        self.assertIn("PL1 no máximo", recs[0]["action"])
+        self.assertIn("perdem FPS", recs[0]["why"])
+        self.assertEqual(self._recs(self._cp((45.0, 45.0), (200.0, 45.0)), stuck=False), [])
+
+    def test_never_both(self):
+        for stuck in (True, False):
+            recs = self._recs(self._cp((20.0, 45.0), (55.0, 45.0)), stuck=stuck)
+            self.assertEqual(sum(1 for r in recs if "PL1" in r["title"] or "CPU presa" in r["title"]), 1)
+
+    def test_summary_line(self):
+        from gpm.diag import report
+        s = Session(collectors=[])
+        self.assertNotIn("PL1", report.build_summary(s))
+        s.snapshot_start = {"cpu_power": self._cp((20.0, 45.0), (55.0, 45.0))}
+        lines = report.build_summary(s).splitlines()
+        i = next(k for k, ln in enumerate(lines) if ln.startswith("- Jogo detectado"))
+        self.assertEqual(lines[i + 1], "- Limite de potência da CPU (PL1): 20 W (máximo 45 W) — abaixo do máximo")
+        s.snapshot_start = {"cpu_power": self._cp((45.0, 45.0), (200.0, 45.0)),
+                            "tweaks": {"thermald": {"mode": "stopped", "persist": "run"}, "thp": {}}}
+        lines = report.build_summary(s).splitlines()
+        self.assertTrue(lines[i + 1].startswith("- Ajustes ativos"))
+        self.assertEqual(lines[i + 2], "- Limite de potência da CPU (PL1): 45 W (máximo 45 W)")
+
+
 def _stutter(detail, cause="memória"):
     return {"src": "frames", "level": "stutter", "msg": "x", "mono": 1,
             "data": {"causes": [{"cause": cause, "score": 0.6, "detail": detail}]}}

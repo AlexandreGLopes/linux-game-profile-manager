@@ -6,7 +6,7 @@ import os
 import subprocess
 import xml.etree.ElementTree as ET
 
-from . import sysinfo
+from . import state, sysinfo
 from .gpu import helper
 
 THERMALD_UNITS = ("/usr/lib/systemd/system/thermald.service", "/lib/systemd/system/thermald.service")
@@ -16,6 +16,8 @@ THERMAL_CONF = {"run": "/run/gpm/thermal-conf.xml", "etc": "/etc/gpm/thermal-con
 MASK_LINKS = {"run": "/run/systemd/system/thermald.service", "etc": "/etc/systemd/system/thermald.service"}
 THP_DIR = "/sys/kernel/mm/transparent_hugepage"
 TMPFILES = "/etc/tmpfiles.d/gpm-thp.conf"
+RAPL_DOMAINS = {"mmio": "/sys/class/powercap/intel-rapl-mmio:0", "msr": "/sys/class/powercap/intel-rapl:0"}
+BOOT_ID = "/proc/sys/kernel/random/boot_id"
 
 THP_ENABLED = ("always", "madvise", "never")
 THP_DEFRAG = ("always", "defer", "defer+madvise", "madvise", "never")
@@ -81,10 +83,67 @@ def thermald_status(run=subprocess.run, root="/"):
     return out
 
 
-def tweaks_status(run=subprocess.run, root="/"):
+def _read_int(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read().strip()
+    except OSError:
+        return None
+    return int(text) if text.isdigit() else None
+
+
+def _rapl_domain(base):
+    """{'pl1_uw', 'max_uw'} do constraint long_term (sem root) ou None se o domínio não existe."""
+    for n in range(4):
+        try:
+            with open(f"{base}/constraint_{n}_name", encoding="utf-8") as fh:
+                if fh.read().strip() != "long_term":
+                    continue
+        except OSError:
+            continue
+        pl1 = _read_int(f"{base}/constraint_{n}_power_limit_uw")
+        if pl1 is None:
+            return None
+        mx = _read_int(f"{base}/constraint_{n}_max_power_uw")
+        return {"pl1_uw": pl1, "max_uw": mx or None}
+    return None
+
+
+def read_boot_id(root="/"):
+    try:
+        with open(_p(root, BOOT_ID), encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def rapl_status(root="/", state_dict=None):
+    """PL1 (RAPL Intel) por domínio, o efetivo (menor), o máximo e se está abaixo dele. Leitura sem root."""
+    domains = {}
+    for key, path in RAPL_DOMAINS.items():
+        d = _rapl_domain(_p(root, path))
+        if d:
+            domains[key] = d
+    out = {"available": bool(domains), "domains": domains, "effective_w": None, "max_w": None,
+           "below_max": False, "raised": False}
+    if not domains:
+        return out
+    out["effective_w"] = min(d["pl1_uw"] for d in domains.values()) / 1e6
+    maxs = [d["max_uw"] for d in domains.values() if d["max_uw"]]
+    if maxs:
+        out["max_w"] = min(maxs) / 1e6
+        out["below_max"] = out["effective_w"] < 0.95 * out["max_w"]
+    orig = rapl_original(state_dict if state_dict is not None else state.load(), read_boot_id(root))
+    if orig:
+        out["raised"] = any(o is not None and key in domains and domains[key]["pl1_uw"] > o
+                            for key, o in zip(("mmio", "msr"), orig))
+    return out
+
+
+def tweaks_status(run=subprocess.run, root="/", state_dict=None):
     thp = sysinfo.thp_info(_p(root, THP_DIR))
     thp["persist"] = os.path.exists(_p(root, TMPFILES))
-    return {"thermald": thermald_status(run, root), "thp": thp}
+    return {"thermald": thermald_status(run, root), "thp": thp, "rapl": rapl_status(root, state_dict)}
 
 
 def active_summary(status):
@@ -103,6 +162,9 @@ def active_summary(status):
     thp = status.get("thp") or {}
     if thp.get("persist"):
         items.append(f"THP enabled={thp.get('enabled')} defrag={thp.get('defrag')} (permanente)")
+    rapl = status.get("rapl") or {}
+    if rapl.get("raised"):
+        items.append(f"PL1 da CPU no máximo ({rapl['effective_w']:.0f} W, até reiniciar)")
     return items
 
 
@@ -128,6 +190,36 @@ def forget_thp_original(state_dict):
     return state_dict
 
 
+# ---------------------------------------------------------------- PL1 original (estado do app, vale só no mesmo boot)
+def remember_rapl_original(state_dict, status, boot_id):
+    """Guarda o PL1 atual dos domínios que o helper vai subir (atual < máximo). Não sobrescreve o original do mesmo boot."""
+    tw = state_dict.setdefault("tweaks", {})
+    if (tw.get("rapl_original") or {}).get("boot_id") == boot_id:
+        return state_dict
+    doms = status.get("domains") or {}
+
+    def below(key):
+        d = doms.get(key) or {}
+        return d["pl1_uw"] if d.get("max_uw") and d["pl1_uw"] < d["max_uw"] else None
+    tw["rapl_original"] = {"boot_id": boot_id, "mmio_uw": below("mmio"), "msr_uw": below("msr")}
+    return state_dict
+
+
+def rapl_original(state_dict, boot_id):
+    """(mmio_uw|None, msr_uw|None) do original deste boot, ou None."""
+    orig = (state_dict.get("tweaks") or {}).get("rapl_original") or {}
+    if not boot_id or orig.get("boot_id") != boot_id:
+        return None
+    vals = tuple(orig.get(k) if isinstance(orig.get(k), int) and not isinstance(orig.get(k), bool) else None
+                 for k in ("mmio_uw", "msr_uw"))
+    return vals if any(v is not None for v in vals) else None
+
+
+def forget_rapl_original(state_dict):
+    (state_dict.get("tweaks") or {}).pop("rapl_original", None)
+    return state_dict
+
+
 # ---------------------------------------------------------------- chamadas ao helper (bloqueantes: usar em thread)
 def thermald_mode(mode, persist, temp_c=None):
     args = ["thermald-mode", mode, persist]
@@ -148,5 +240,20 @@ def thp_restore(enabled, defrag):
     return helper.run_helper(["thp-restore", enabled, defrag])
 
 
-def restore_all(enabled, defrag):
-    return helper.run_helper(["tweaks-restore-all", enabled, defrag])
+def rapl_pl1_max():
+    return helper.run_helper(["rapl-pl1-max"])
+
+
+def _uw(value):
+    return "-" if value is None else str(int(value))
+
+
+def rapl_pl1_restore(mmio_uw, msr_uw):
+    return helper.run_helper(["rapl-pl1-restore", _uw(mmio_uw), _uw(msr_uw)])
+
+
+def restore_all(enabled, defrag, rapl=None):
+    args = ["tweaks-restore-all", enabled, defrag]
+    if rapl is not None:
+        args += [_uw(rapl[0]), _uw(rapl[1])]
+    return helper.run_helper(args)

@@ -90,6 +90,10 @@ def read_rapl(domain, root="/sys"):
         v = read(f"{base}/constraint_{n}_power_limit_uw")
         if key and v.isdigit():
             out[key] = round(int(v) / 1e6, 1)
+        if name == "long_term":   # máximo que o processador aceita (o short_term costuma vir 0)
+            mx = read(f"{base}/constraint_{n}_max_power_uw")
+            if mx.isdigit() and int(mx) > 0:
+                out["pl1_max_w"] = round(int(mx) / 1e6, 1)
     return out or None
 
 
@@ -273,7 +277,7 @@ class CpuPowerCollector(Collector):
         mmio = read_rapl("intel-rapl-mmio:0", self.root)
         pl1 = mmio.get("pl1_w") if mmio else None
         if mmio:
-            values.update({k: v for k, v in mmio.items()})
+            values.update({k: v for k, v in mmio.items() if k in ("pl1_w", "pl2_w")})
         msr = read_rapl("intel-rapl:0", self.root)
         if msr and "pl1_w" in msr:
             values["pl1_msr_w"] = msr["pl1_w"]

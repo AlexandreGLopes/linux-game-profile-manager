@@ -14,6 +14,25 @@ def top_cause(stutter_events):
     return c.most_common()
 
 
+def pl1_limit(cp):
+    """cp = snapshot['cpu_power'] -> {'effective_w', 'max_w', 'low'} ou None se faltar dado.
+    Vale o menor PL1 entre os domínios (MMIO e MSR); 'low' quando está abaixo de 80% do máximo."""
+    cp = cp or {}
+    doms = [d for d in (cp.get("rapl_mmio"), cp.get("rapl_msr")) if d]
+    effs = [d["pl1_w"] for d in doms if d.get("pl1_w") is not None]
+    maxs = [d["pl1_max_w"] for d in doms if d.get("pl1_max_w")]
+    if not effs or not maxs:
+        return None
+    eff, mx = min(effs), min(maxs)
+    return {"effective_w": eff, "max_w": mx, "low": eff < 0.8 * mx}
+
+
+PL1_ACTION = ("Na aba Ajustes, use 'PL1 no máximo' (vale até reiniciar) e compare numa nova sessão. Se o PL1 voltar a "
+              "cair sozinho, verifique o modo de desempenho do notebook (tecla ou aplicativo do fabricante) e desligue "
+              "o notebook por completo, com o carregador ligado, antes de ligar de novo.")
+PL1_ADAPTIVE = " O thermald --adaptive também pode baixar o PL1: prefira o modo sem --adaptive."
+
+
 def build_recommendations(events, snapshot=None, profile=None, launch=None, game_names=None, cpu_freq=None,
                          mem_stats=None, cpu_thermal=None):
     """-> [{'title','why','action'}]"""
@@ -110,22 +129,33 @@ def build_recommendations(events, snapshot=None, profile=None, launch=None, game
                      "why": "Picos de CPU fora do jogo roubam tempo da thread principal.",
                      "action": " ".join(acoes)})
     cp = snapshot.get("cpu_power") or {}
+    pl1 = pl1_limit(cp)
+    pl1_low = bool(pl1 and pl1["low"])
+    td = cp.get("thermald") or {}
+    pl1_action = PL1_ACTION + (PL1_ADAPTIVE if td.get("active") and td.get("adaptive") else "")
+    presa = False
     if cpu_freq and cpu_freq.get("max_mhz") and cpu_freq["gameplay_max_mhz_p50"] < 0.6 * cpu_freq["max_mhz"] \
             and cpu_freq["gpu_busy_p50"] < 85:
         p50, mx = cpu_freq["gameplay_max_mhz_p50"], cpu_freq["max_mhz"]
         n_pl1 = sum(1 for e in warns if e["data"].get("kind") == "pl1")
         n_thr = sum(1 for e in warns if e["data"].get("kind") == "throttle")
-        why = "O FPS fica limitado pela CPU. " + (
-            "O Linux não limita a frequência; quem baixa o clock costuma ser o limite de potência do notebook "
-            "(thermald/firmware)." if n_thr else
-            "A CPU não está no limite de temperatura nem de frequência do Linux; quem baixa o clock costuma ser "
-            "o limite de potência do notebook (thermald/firmware).")
+        presa = True
+        if pl1_low:
+            why = (f"O FPS fica limitado pela CPU. O limite de potência da CPU (PL1) estava em {pl1['effective_w']:.0f} W, "
+                   f"abaixo do máximo de {pl1['max_w']:.0f} W que o processador aceita: é ele que segura o clock.")
+        else:
+            why = "O FPS fica limitado pela CPU. " + (
+                "O Linux não limita a frequência; quem baixa o clock costuma ser o limite de potência do notebook "
+                "(thermald/firmware)." if n_thr else
+                "A CPU não está no limite de temperatura nem de frequência do Linux; quem baixa o clock costuma ser "
+                "o limite de potência do notebook (thermald/firmware).")
         if n_pl1:
             why += f" O PL1 baixou durante a sessão ({n_pl1} avisos)."
         if n_thr:
             why += f" Houve limitação térmica (PROCHOT) {n_thr} vezes."
-        td = cp.get("thermald") or {}
-        if td.get("active") and td.get("adaptive"):
+        if pl1_low:
+            action = pl1_action
+        elif td.get("active") and td.get("adaptive"):
             action = ("Teste uma sessão com o thermald parado (sudo systemctl stop thermald; depois sudo systemctl "
                       "start thermald) e compare. Se mudar, o thermald --adaptive está aplicando as tabelas térmicas "
                       "da BIOS. Também ajuda limitar o FPS nos menus para não acumular calor.")
@@ -134,6 +164,11 @@ def build_recommendations(events, snapshot=None, profile=None, launch=None, game
                       "e limite o FPS nos menus para não acumular calor.")
         recs.append({"title": f"CPU presa em ~{p50 / 1000:.1f} GHz durante o jogo (máximo da CPU: {mx / 1000:.1f} GHz), "
                               "com a GPU folgada", "why": why, "action": action})
+    if pl1_low and not presa:   # nunca as duas na mesma sessão
+        recs.append({"title": f"Limite de potência da CPU abaixo do máximo (PL1 {pl1['effective_w']:.0f} W "
+                              f"de {pl1['max_w']:.0f} W)",
+                     "why": "Com o PL1 baixo a CPU não sustenta clock alto em carga, e jogos limitados pela CPU perdem FPS.",
+                     "action": pl1_action})
     if cpu_thermal and cpu_thermal["throttle_frac"] >= 0.5 and cpu_thermal["pkg_temp_p50"] >= 88:
         t50, frac = cpu_thermal["pkg_temp_p50"], cpu_thermal["throttle_frac"]
         why = ("A CPU passou boa parte do tempo se limitando pela temperatura (PROCHOT). O hardware se protege sozinho "

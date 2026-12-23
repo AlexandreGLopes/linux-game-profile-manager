@@ -398,6 +398,16 @@ class TweaksTabGui(unittest.TestCase):
         self.assertTrue(tab.thermald_warn.get_visible())
         self.assertNotIn("Traceback", self.env.err.getvalue())
 
+    def test_pl1_section_with_fake_rapl(self):
+        status = fake_status()
+        status["rapl"] = {"available": True, "domains": {"mmio": {"pl1_uw": 20000000, "max_uw": 45000000}},
+                          "effective_w": 20.0, "max_w": 45.0, "below_max": True, "raised": False}
+        tab = self.build(status)
+        self.assertEqual(tab.pl1_state.get_text(), "PL1 atual: 20 W (máximo 45 W) · abaixo do máximo")
+        self.assertTrue(tab.pl1_max_btn.get_sensitive())
+        self.assertFalse(tab.pl1_restore.get_sensitive())   # sem original deste boot
+        self.assertNotIn("Traceback", self.env.err.getvalue())
+
     def test_thp_apply_remembers_original_then_restore(self):
         import gpm.state as st
         tab = self.build(fake_status())

@@ -13,7 +13,9 @@ Uso:
   gpm-helper thermald-restore                                       # desfaz o que o app criou para o thermald
   gpm-helper thp-set <enabled|-> <defrag|-> <run|etc>               # THP na hora; etc também persiste no boot
   gpm-helper thp-restore <enabled> <defrag>                         # valores originais + remove a persistência
-  gpm-helper tweaks-restore-all <enabled> <defrag>                  # thermald-restore e thp-restore numa execução
+  gpm-helper rapl-pl1-max                                           # sobe o PL1 da CPU Intel até o máximo (nunca baixa)
+  gpm-helper rapl-pl1-restore <mmio_uw|-> <msr_uw|->                # volta o PL1 (microwatts); '-' = não mexer no domínio
+  gpm-helper tweaks-restore-all <enabled> <defrag> [<mmio_uw|-> <msr_uw|->]   # thermald, THP e (opcional) PL1 numa execução
 
 Allowlist rígida: qualquer outra coisa sai com código 2. Sem shell, sem interpolação.
 O cliente nunca passa conteúdo de arquivo, caminho nem trecho de linha de comando: só tokens de listas fixas e
@@ -39,6 +41,8 @@ THERMAL_CONF = {"run": "/run/gpm/thermal-conf.xml", "etc": "/etc/gpm/thermal-con
 THERMALD_UNITS = ("/usr/lib/systemd/system/thermald.service", "/lib/systemd/system/thermald.service")
 THP = "/sys/kernel/mm/transparent_hugepage"
 TMPFILES = "/etc/tmpfiles.d/gpm-thp.conf"
+RAPL_DOMAINS = {"mmio": "/sys/class/powercap/intel-rapl-mmio:0", "msr": "/sys/class/powercap/intel-rapl:0"}
+RAPL_MIN_UW, RAPL_CEIL_UW = 5000000, 250000000
 
 PERSIST = ("run", "etc")
 THERMALD_MODES = ("no-adaptive", "stopped", "custom")
@@ -469,6 +473,97 @@ def _thp_restore(enabled, defrag, thp, tmpfiles):
     return rc, msg
 
 
+def _read_text(path):
+    try:
+        with open(path) as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def _pl1_paths(base):
+    """(caminho do power_limit do long_term, max_uw|None) ou None se o domínio não existe."""
+    for n in range(4):
+        if _read_text(f"{base}/constraint_{n}_name") != "long_term":
+            continue
+        mx = _read_text(f"{base}/constraint_{n}_max_power_uw")
+        max_uw = int(mx) if re.fullmatch(r"[0-9]{1,12}", mx) and int(mx) > 0 else None
+        return f"{base}/constraint_{n}_power_limit_uw", max_uw
+    return None
+
+
+def _rapl_domains(domains):
+    return {k: p for k, p in ((k, _pl1_paths(b)) for k, b in domains.items()) if p}
+
+
+def _rapl_pl1_max(domains):
+    found = _rapl_domains(domains)
+    if not found:
+        return 3, "sem RAPL Intel"
+    for limit_path, max_uw in found.values():
+        if max_uw is None:
+            continue
+        cur = _read_text(limit_path)
+        if not cur.isdigit() or int(cur) >= max_uw:
+            continue   # nunca baixa um valor
+        try:
+            with open(limit_path, "w") as fh:
+                fh.write(str(max_uw))
+        except OSError as exc:
+            return 4, f"falha ao escrever o PL1: {exc.strerror or exc}"
+    return 0, ""
+
+
+def validate_rapl_restore(args):
+    """Retorna [mmio, msr] com int ou None ('-') ou levanta ValueError. O teto depende do domínio (validado na escrita)."""
+    if len(args) != 2:
+        raise ValueError("uso: rapl-pl1-restore <mmio_uw|-> <msr_uw|->")
+    out = []
+    for a in args:
+        if a == "-":
+            out.append(None)
+        elif re.fullmatch(r"[0-9]{1,12}", a):
+            out.append(int(a))
+        else:
+            raise ValueError(f"valor inválido para o PL1: {a}")
+    return out
+
+
+def _rapl_pl1_restore(values, domains):
+    found = _rapl_domains(domains)
+    todo = []
+    for key, value in zip(("mmio", "msr"), values):
+        if value is None:
+            continue
+        if key not in found:
+            return 3, f"domínio RAPL {key} ausente"
+        limit_path, max_uw = found[key]
+        if not RAPL_MIN_UW <= value <= (max_uw or RAPL_CEIL_UW):
+            return 2, f"PL1 fora do intervalo permitido para {key}: {value}"
+        todo.append((limit_path, value))
+    for limit_path, value in todo:
+        try:
+            with open(limit_path, "w") as fh:
+                fh.write(str(value))
+        except OSError as exc:
+            return 4, f"falha ao escrever o PL1: {exc.strerror or exc}"
+    return 0, ""
+
+
+def cmd_rapl_pl1_max(args, domains=RAPL_DOMAINS):
+    if args:
+        return fail(2, "uso: rapl-pl1-max")
+    return _finish(*_rapl_pl1_max(domains))
+
+
+def cmd_rapl_pl1_restore(args, domains=RAPL_DOMAINS):
+    try:
+        values = validate_rapl_restore(args)
+    except ValueError as exc:
+        return fail(2, str(exc))
+    return _finish(*_rapl_pl1_restore(values, domains))
+
+
 def _finish(rc, msg):
     return fail(rc, msg) if rc != 0 else 0
 
@@ -511,9 +606,12 @@ def cmd_thp_restore(args, thp=THP, tmpfiles=TMPFILES):
 
 
 def cmd_tweaks_restore_all(args, systemctl=None, dropin=DROPIN, thermal_conf=THERMAL_CONF, thp=THP,
-                           tmpfiles=TMPFILES, run=subprocess.run):
+                           tmpfiles=TMPFILES, run=subprocess.run, domains=RAPL_DOMAINS):
+    if len(args) not in (2, 4):
+        return fail(2, "uso: tweaks-restore-all <enabled> <defrag> [<mmio_uw|-> <msr_uw|->]")
     try:
-        enabled, defrag = validate_thp_values(args)
+        enabled, defrag = validate_thp_values(args[:2])
+        rapl = validate_rapl_restore(args[2:]) if len(args) == 4 else None
     except ValueError as exc:
         return fail(2, str(exc))
     systemctl = systemctl or _systemctl_path()
@@ -522,9 +620,10 @@ def cmd_tweaks_restore_all(args, systemctl=None, dropin=DROPIN, thermal_conf=THE
     else:
         rc1, msg1 = 4, "systemctl não encontrado"
     rc2, msg2 = _thp_restore(enabled, defrag, thp, tmpfiles)   # continua mesmo se o thermald falhou
-    if rc1 == 0 and rc2 == 0:
+    rc3, msg3 = _rapl_pl1_restore(rapl, domains) if rapl else (0, "")
+    if rc1 == 0 and rc2 == 0 and rc3 == 0:
         return 0
-    return fail(4, "; ".join(m for m in (msg1, msg2) if m) or "falha ao restaurar")
+    return fail(4, "; ".join(m for m in (msg1, msg2, msg3) if m) or "falha ao restaurar")
 
 
 def main(argv):
@@ -547,6 +646,10 @@ def main(argv):
         return cmd_thp_set(rest)
     if cmd == "thp-restore":
         return cmd_thp_restore(rest)
+    if cmd == "rapl-pl1-max":
+        return cmd_rapl_pl1_max(rest)
+    if cmd == "rapl-pl1-restore":
+        return cmd_rapl_pl1_restore(rest)
     if cmd == "tweaks-restore-all":
         return cmd_tweaks_restore_all(rest)
     return fail(2, "comando inválido")

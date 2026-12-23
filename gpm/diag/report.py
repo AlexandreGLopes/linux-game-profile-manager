@@ -139,6 +139,10 @@ def build_summary(session):
     ajustes = tweaks.active_summary((getattr(session, "snapshot_start", None) or {}).get("tweaks"))
     if ajustes:
         lines.insert(5, "- Ajustes ativos: " + "; ".join(ajustes))   # logo depois de 'Jogo detectado'
+    pl1 = rules.pl1_limit((getattr(session, "snapshot_start", None) or {}).get("cpu_power"))
+    if pl1:
+        lines.insert(6 if ajustes else 5, f"- Limite de potência da CPU (PL1): {pl1['effective_w']:.0f} W "
+                                          f"(máximo {pl1['max_w']:.0f} W)" + (" — abaixo do máximo" if pl1["low"] else ""))
     info = getattr(session, "launch_info", None)
     if info:
         lines += launch_section(info)

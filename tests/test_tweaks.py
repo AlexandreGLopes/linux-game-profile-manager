@@ -113,5 +113,85 @@ class ThpOriginal(unittest.TestCase):
         self.assertIsNone(tweaks.thp_original(st))
 
 
+class RaplStatus(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root = Path(t.name)
+        self.put("proc/sys/kernel/random/boot_id", "boot-A\n")
+        self.set_domain("mmio", 20000000, 45000000)
+        self.set_domain("msr", 55000000, 45000000)
+
+    def put(self, rel, text):
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+
+    def set_domain(self, key, limit, mx):
+        base = {"mmio": "sys/class/powercap/intel-rapl-mmio:0", "msr": "sys/class/powercap/intel-rapl:0"}[key]
+        self.put(f"{base}/constraint_0_name", "long_term\n")
+        self.put(f"{base}/constraint_0_power_limit_uw", f"{limit}\n")
+        self.put(f"{base}/constraint_0_max_power_uw", f"{mx}\n")
+
+    def status(self, st=None):
+        return tweaks.rapl_status(str(self.root), st if st is not None else {})
+
+    def test_below_max_and_at_max(self):
+        r = self.status()
+        self.assertEqual((r["available"], r["effective_w"], r["max_w"], r["below_max"], r["raised"]),
+                         (True, 20.0, 45.0, True, False))
+        self.assertEqual(r["domains"]["msr"], {"pl1_uw": 55000000, "max_uw": 45000000})
+        self.set_domain("mmio", 45000000, 45000000)
+        self.assertFalse(self.status()["below_max"])
+
+    def test_unavailable(self):
+        empty = tweaks.rapl_status(str(self.root / "nada"), {})
+        self.assertEqual((empty["available"], empty["effective_w"], empty["max_w"], empty["below_max"]),
+                         (False, None, None, False))
+
+    def test_original_same_boot_and_other_boot(self):
+        st = {}
+        r = self.status()
+        tweaks.remember_rapl_original(st, r, "boot-A")
+        # só o domínio abaixo do máximo é guardado (o MSR a 55 W já está acima)
+        self.assertEqual(st["tweaks"]["rapl_original"], {"boot_id": "boot-A", "mmio_uw": 20000000, "msr_uw": None})
+        tweaks.remember_rapl_original(st, {"domains": {"mmio": {"pl1_uw": 30000000, "max_uw": 45000000}}}, "boot-A")
+        self.assertEqual(tweaks.rapl_original(st, "boot-A"), (20000000, None))   # não sobrescreve no mesmo boot
+        self.assertIsNone(tweaks.rapl_original(st, "boot-B"))
+        tweaks.remember_rapl_original(st, {"domains": {"mmio": {"pl1_uw": 30000000, "max_uw": 45000000}}}, "boot-B")
+        self.assertEqual(tweaks.rapl_original(st, "boot-B"), (30000000, None))   # outro boot substitui
+        tweaks.forget_rapl_original(st)
+        self.assertIsNone(tweaks.rapl_original(st, "boot-B"))
+        self.assertEqual(tweaks.read_boot_id(str(self.root)), "boot-A")
+        self.assertEqual(tweaks.read_boot_id(str(self.root / "nada")), "")
+
+    def test_raised_and_summary(self):
+        st = {}
+        tweaks.remember_rapl_original(st, self.status(), "boot-A")
+        self.assertFalse(self.status(st)["raised"])
+        self.set_domain("mmio", 45000000, 45000000)
+        r = self.status(st)
+        self.assertTrue(r["raised"])
+        self.assertEqual(tweaks.active_summary({"rapl": r}), ["PL1 da CPU no máximo (45 W, até reiniciar)"])
+        st["tweaks"]["rapl_original"]["boot_id"] = "outro"
+        self.assertFalse(self.status(st)["raised"])
+
+    def test_tweaks_status_has_rapl(self):
+        st = tweaks.tweaks_status(run=fake_run(), root=str(self.root), state_dict={})
+        self.assertTrue(st["rapl"]["available"])
+
+    def test_restore_all_arguments(self):
+        from unittest import mock
+        with mock.patch("gpm.tweaks.helper.run_helper", return_value=(True, "")) as rh:
+            tweaks.restore_all("madvise", "defer")
+            tweaks.restore_all("madvise", "defer", rapl=(20000000, None))
+            tweaks.rapl_pl1_restore(None, 30000000)
+            tweaks.rapl_pl1_max()
+        self.assertEqual([c.args[0] for c in rh.call_args_list],
+                         [["tweaks-restore-all", "madvise", "defer"],
+                          ["tweaks-restore-all", "madvise", "defer", "20000000", "-"],
+                          ["rapl-pl1-restore", "-", "30000000"], ["rapl-pl1-max"]])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -302,6 +302,78 @@ class RestoreAll(Base):
         self.assertEqual(self.sc.calls, [])
 
 
+class Rapl(Base):
+    def setUp(self):
+        super().setUp()
+        self.dom = {}
+        for key, (limit, mx) in {"mmio": (20000000, 45000000), "msr": (55000000, 45000000)}.items():
+            d = self.d / "powercap" / key
+            d.mkdir(parents=True)
+            (d / "constraint_0_name").write_text("long_term\n")
+            (d / "constraint_0_power_limit_uw").write_text(f"{limit}\n")
+            (d / "constraint_0_max_power_uw").write_text(f"{mx}\n")
+            (d / "constraint_1_name").write_text("short_term\n")
+            (d / "constraint_1_power_limit_uw").write_text("64000000\n")
+            (d / "constraint_1_max_power_uw").write_text("0\n")
+            self.dom[key] = str(d)
+
+    def limit(self, key):
+        return int((Path(self.dom[key]) / "constraint_0_power_limit_uw").read_text())
+
+    def test_max_raises_only_below(self):
+        rc, _ = self.call(self.h.cmd_rapl_pl1_max, [], domains=self.dom)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.limit("mmio"), 45000000)
+        self.assertEqual(self.limit("msr"), 55000000)   # acima do máximo: não mexe
+        self.assertEqual(int((Path(self.dom["mmio"]) / "constraint_1_power_limit_uw").read_text()), 64000000)
+
+    def test_max_without_rapl_and_extra_args(self):
+        rc, err = self.call(self.h.cmd_rapl_pl1_max, [], domains={"mmio": str(self.d / "nada")})
+        self.assertEqual(rc, 3)
+        self.assertIn("sem RAPL Intel", err)
+        self.assertEqual(self.call(self.h.cmd_rapl_pl1_max, ["x"], domains=self.dom)[0], 2)
+
+    def test_max_write_failure(self):
+        os.chmod(Path(self.dom["mmio"], "constraint_0_power_limit_uw"), 0o444)   # como um limite travado pelo firmware
+        if os.access(Path(self.dom["mmio"], "constraint_0_power_limit_uw"), os.W_OK):
+            self.skipTest("rodando como root: o chmod não impede a escrita")
+        self.assertEqual(self.call(self.h.cmd_rapl_pl1_max, [], domains=self.dom)[0], 4)
+
+    def test_restore(self):
+        rc, _ = self.call(self.h.cmd_rapl_pl1_restore, ["20000000", "-"], domains=self.dom)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.limit("mmio"), 20000000)
+        self.assertEqual(self.limit("msr"), 55000000)
+        self.assertEqual(self.call(self.h.cmd_rapl_pl1_restore, ["-", "30000000"], domains=self.dom)[0], 0)
+        self.assertEqual(self.limit("msr"), 30000000)
+        self.assertEqual(self.call(self.h.cmd_rapl_pl1_restore, ["-", "-"], domains=self.dom)[0], 0)
+
+    def test_restore_validation(self):
+        for args in (["46000000", "-"], ["abc", "-"], ["1000", "-"], ["-1", "-"], ["-"], ["-", "-", "-"]):
+            self.assertEqual(self.call(self.h.cmd_rapl_pl1_restore, args, domains=self.dom)[0], 2, args)
+        self.assertEqual(self.limit("mmio"), 20000000)
+        self.assertEqual(self.call(self.h.cmd_rapl_pl1_restore, ["20000000", "-"],
+                                   domains={"msr": self.dom["msr"]})[0], 3)
+
+    def test_restore_all_with_pl1(self):
+        kw = dict(self.th(units=False, thp=str(self.thp), tmpfiles=self.tmpfiles), domains=self.dom)
+        self.assertEqual(self.call(self.h.cmd_tweaks_restore_all, ["madvise", "madvise"], **kw)[0], 0)
+        self.assertEqual(self.limit("mmio"), 20000000)   # 2 argumentos: PL1 intocado
+        self.assertEqual(self.call(self.h.cmd_tweaks_restore_all,
+                                   ["madvise", "madvise", "30000000", "40000000"], **kw)[0], 0)
+        self.assertEqual((self.limit("mmio"), self.limit("msr")), (30000000, 40000000))
+        rc, _ = self.call(self.h.cmd_tweaks_restore_all, ["madvise", "madvise", "30000000"], **kw)
+        self.assertEqual(rc, 2)
+        rc, _ = self.call(self.h.cmd_tweaks_restore_all, ["madvise", "madvise", "-", "-", "-"], **kw)
+        self.assertEqual(rc, 2)
+
+    def test_restore_all_pl1_continues_after_thp_failure(self):
+        kw = dict(self.th(units=False, thp=str(self.d / "nao-existe"), tmpfiles=self.tmpfiles), domains=self.dom)
+        rc, err = self.call(self.h.cmd_tweaks_restore_all, ["madvise", "madvise", "30000000", "-"], **kw)
+        self.assertEqual(rc, 4)
+        self.assertEqual(self.limit("mmio"), 30000000)
+
+
 class Dispatch(unittest.TestCase):
     def test_main_rejects_bad_new_commands(self):
         h = load_helper()
