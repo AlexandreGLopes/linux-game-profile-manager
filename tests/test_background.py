@@ -196,5 +196,56 @@ class Summary(unittest.TestCase):
         self.assertFalse(st["gm_quit_gs"])
 
 
+class HtmlCache(Base):
+    def setUp(self):
+        super().setUp()
+        self.cache = self.home / ".steam/steam/config/htmlcache"
+        self.put(self.cache, "Default/Cache/a.bin", "x" * 1000)
+        self.put(self.cache, "Default/Code Cache/js/b.bin", "y" * 500)
+        self.put(self.cache, "ShaderCache/c.bin", "z" * 100)
+        self.put(self.cache, "Default/Cookies", "cookie")
+        self.put(self.cache, "Default/Local Storage/leveldb/d", "ls")
+        self.put(self.cache, "Local State", "state")
+
+    def test_size_sums_only_listed_dirs(self):
+        self.assertEqual(bg.htmlcache_size(self.home), 1600)
+        self.assertEqual(bg.htmlcache_size(self.home / "inexistente"), 0)
+
+    def test_clear_removes_only_listed_dirs(self):
+        ok, msg = bg.htmlcache_clear(self.home, make_run())
+        self.assertTrue(ok, msg)
+        self.assertIn("Cache do navegador da Steam limpo", msg)
+        for rel in ("Default/Cache", "Default/Code Cache", "ShaderCache"):
+            self.assertFalse((self.cache / rel).exists())
+        for rel in ("Default/Cookies", "Default/Local Storage/leveldb/d", "Local State"):
+            self.assertTrue((self.cache / rel).exists())
+        self.assertEqual(bg.htmlcache_size(self.home), 0)
+
+    def test_refuses_when_steam_running(self):
+        run = make_run({("pgrep", "-x", "steamwebhelper"): (0, "123\n")})
+        ok, msg = bg.htmlcache_clear(self.home, run)
+        self.assertFalse(ok)
+        self.assertIn("Feche a Steam", msg)
+        self.assertTrue((self.cache / "Default/Cache/a.bin").exists())
+        self.assertTrue(bg.steam_running(make_run({("pgrep", "-x", "steam"): (0, "1\n")})))
+        self.assertFalse(bg.steam_running(make_run()))
+
+    def test_symlink_to_outside_is_not_followed(self):
+        outside = Path(self.home.parent) / "fora"
+        self.put(outside, "importante.txt", "dados")
+        import shutil
+        shutil.rmtree(self.cache / "Default/Cache")
+        (self.cache / "Default/Cache").symlink_to(outside)
+        ok, msg = bg.htmlcache_clear(self.home, make_run())
+        self.assertTrue(ok, msg)
+        self.assertTrue((outside / "importante.txt").exists())
+        self.assertFalse((self.cache / "Default/Cache").exists())
+
+    def test_no_steam_root(self):
+        ok, msg = bg.htmlcache_clear(self.home / "nada", make_run())
+        self.assertFalse(ok)
+        self.assertIn("não encontrada", msg)
+
+
 if __name__ == "__main__":
     unittest.main()

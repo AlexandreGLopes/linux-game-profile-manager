@@ -54,15 +54,26 @@ STEAM_TIP = ("A Steam inicia só com o ícone na bandeja, sem abrir a biblioteca
              "Vale na próxima vez que a Steam abrir.")
 STEAM_REWRITTEN = "A Steam reescreveu o atalho (atualização) e removeu o -silent. Marque de novo para reaplicar."
 STEAM_CHECKLIST = ("Lista de verificação da Steam (o app não lê nem altera a configuração da Steam):\n"
-                   "• Configurações → Interface: aceleração por GPU nas visualizações web ligada; rolagem suave "
-                   "desligada; 'Notify me about additions or changes…' desligado.\n"
+                   "• Configurações → Interface: aceleração por GPU nas visualizações web: teste ligada e desligada e "
+                   "compare a linha 'Steam durante a gameplay' no resumo do diagnóstico. Desligada, a interface é "
+                   "desenhada pela CPU; ligada, pela GPU integrada. A decodificação de vídeo por hardware só existe "
+                   "com ela ligada.\n"
+                   "• Configurações → Interface: rolagem suave desligada; 'Notify me about additions or changes…' "
+                   "desligado.\n"
                    "• Configurações → Biblioteca: Modo de baixo desempenho ligado.\n"
-                   "• Configurações → Amigos e chat: não entrar no chat automaticamente.\n"
+                   "• Configurações → Amigos e conversas: avatares animados e molduras desligados; não entrar no chat "
+                   "automaticamente.\n"
                    "• Configurações → Em jogo: overlay desligado, ou a opção 'Desativar overlay da Steam' no perfil "
                    "do jogo.\n"
                    "• Configurações → Downloads: desativar o processamento de shaders Vulkan em segundo plano "
                    "enquanto joga.\n"
-                   "• Feche as janelas da Steam (fica na bandeja) antes de jogar.")
+                   "• Antes de jogar: feche a janela da Steam (ela fica na bandeja) ou deixe-a na Biblioteca ou no "
+                   "modo pequeno, nunca na Loja. A Loja continua tocando vídeos com a janela minimizada.")
+STEAM_MINI_TIP = ("Abre só a lista compacta de jogos, sem a Loja nem a página inicial. Se a Steam estiver fechada, "
+                  "ela abre direto nesse modo.")
+CACHE_RUNNING_TIP = "Feche a Steam (menu da bandeja → Sair) para limpar o cache."
+CACHE_TIP = ("Apaga só os caches de páginas, scripts e shaders do navegador interno da Steam (ela recria). Logins e "
+             "configurações ficam.")
 
 DEFAULT_TEMP = 85
 
@@ -72,6 +83,8 @@ class TweaksTab:
         self.set_status = set_status
         self._busy = False
         self._updating = False
+        self._cache_busy = False
+        self._cache_size = 0
         self.status = tweaks.tweaks_status()
         self.widget = Gtk.ScrolledWindow()
         self.widget.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
@@ -274,8 +287,19 @@ class TweaksTab:
         self.bg_box.pack_start(self.steam_check, False, False, 0)
         self.bg_box.pack_start(self.steam_warn, False, False, 0)
         self.bg_box.pack_start(info_label(STEAM_CHECKLIST), False, False, 0)
+        self.steam_mini_btn = Gtk.Button(label="Steam em modo pequeno")
+        self.steam_mini_btn.set_tooltip_text(STEAM_MINI_TIP)
+        self.steam_mini_btn.connect("clicked", self.on_steam_mini)
+        self.cache_btn = Gtk.Button(label="Limpar cache do navegador da Steam")
+        self.cache_btn.connect("clicked", self.on_cache_clear)
+        self.cache_label = Gtk.Label(xalign=0)
         row = hbox(8)
         row.pack_start(self.steam_settings_btn, False, False, 0)
+        row.pack_start(self.steam_mini_btn, False, False, 0)
+        self.bg_box.pack_start(row, False, False, 0)
+        row = hbox(8)
+        row.pack_start(self.cache_btn, False, False, 0)
+        row.pack_start(self.cache_label, False, False, 0)
         self.bg_box.pack_start(row, False, False, 0)
         self.gs_installed = bool(gs.get("installed"))
 
@@ -300,6 +324,8 @@ class TweaksTab:
             self.steam_check.set_active(bool(steam.get("desktop")))
             rewritten = bool(steam.get("applied")) and not steam.get("desktop")
             self.steam_warn.set_visible(rewritten)
+            self._cache_size = background.htmlcache_size()
+            self.cache_label.set_text(f"cache: {self._cache_size / (1024 * 1024):.0f} MB")
         finally:
             self._updating = False
 
@@ -343,7 +369,13 @@ class TweaksTab:
         self._refresh_background()
         self._update_buttons()
 
+    def _update_cache_button(self):
+        running = background.steam_running(subprocess.run)
+        self.cache_btn.set_sensitive(not running and not self._cache_busy and self._cache_size > 0)
+        self.cache_btn.set_tooltip_text(CACHE_RUNNING_TIP if running else CACHE_TIP)
+
     def _update_buttons(self):
+        self._update_cache_button()
         ok = helper.helper_available()
         sens = ok and not self._busy
         has_orig = tweaks.thp_original(state.load()) is not None
@@ -533,6 +565,26 @@ class TweaksTab:
             Gio.AppInfo.launch_default_for_uri("steam://open/settings", None)
         except GLib.Error as exc:
             self.set_status(f"Não foi possível abrir as configurações da Steam: {exc.message}")
+
+    def on_steam_mini(self, *_):
+        try:
+            Gio.AppInfo.launch_default_for_uri("steam://open/minigameslist", None)
+        except GLib.Error as exc:
+            self.set_status(f"Não foi possível abrir o modo pequeno da Steam: {exc.message}")
+
+    def on_cache_clear(self, *_):
+        self._cache_busy = True
+        self._update_cache_button()
+
+        def work():
+            ok, msg = background.htmlcache_clear()
+            GLib.idle_add(self._cache_done, ok, msg)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _cache_done(self, ok, msg):
+        self._cache_busy = False
+        self._bg_done("limpar cache do navegador da Steam", ok, msg)
+        return False
 
     def on_restore_all(self, *_):
         st = state.load()

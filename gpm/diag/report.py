@@ -1,5 +1,6 @@
 """summary.md. A versão completa (stutters, causas, recomendações) é estendida na fase 7."""
 import bisect
+import math
 import statistics
 import time
 from collections import Counter
@@ -75,20 +76,28 @@ def launch_section(info):
     return lines + [""]
 
 
+def _nearest(series, keys, t, max_gap_s):
+    """Valor da amostra (t, valor) de `series` mais próxima de t, se estiver a até max_gap_s; senão None."""
+    i = bisect.bisect_left(keys, t)
+    best = min((series[j] for j in (i - 1, i) if 0 <= j < len(series)), key=lambda x: abs(x[0] - t), default=None)
+    return best[1] if best and abs(best[0] - t) <= max_gap_s else None
+
+
+def _gameplay_times(rings):
+    """Tempos (monotônicos) das amostras de gameplay: game.cpu_pct >= 100."""
+    return [t for t, v in rings.get("game", []) if (v.get("cpu_pct") or 0) >= 100]
+
+
 def cpu_freq_stats(rings, max_mhz, min_samples=30, max_gap_s=0.5):
     """Mediana de cpu.max_mhz e de gpu.busy nas amostras de gameplay (game.cpu_pct >= 100), alinhadas pelo tempo
     monotônico (até max_gap_s de diferença). Sem alinhamento seguro da GPU, usa as amostras com busy >= 10.
     -> dict para rules.build_recommendations(cpu_freq=...) ou None se houver menos de min_samples amostras."""
     if not max_mhz:
         return None
-    game = [t for t, v in rings.get("game", []) if (v.get("cpu_pct") or 0) >= 100]
+    game = _gameplay_times(rings)
     cpu = [(t, v["max_mhz"]) for t, v in rings.get("cpu", []) if v.get("max_mhz")]
     gpu = [(t, v["busy"]) for t, v in rings.get("gpu", []) if v.get("busy") is not None]
-
-    def nearest(series, keys, t):
-        i = bisect.bisect_left(keys, t)
-        best = min((series[j] for j in (i - 1, i) if 0 <= j < len(series)), key=lambda x: abs(x[0] - t), default=None)
-        return best[1] if best and abs(best[0] - t) <= max_gap_s else None
+    nearest = lambda series, keys, t: _nearest(series, keys, t, max_gap_s)  # noqa: E731
 
     cpu_keys, gpu_keys = [x[0] for x in cpu], [x[0] for x in gpu]
     freqs = [f for f in (nearest(cpu, cpu_keys, t) for t in game) if f is not None]
@@ -100,6 +109,29 @@ def cpu_freq_stats(rings, max_mhz, min_samples=30, max_gap_s=0.5):
     if len(busy) < min_samples:
         return None
     return {"gameplay_max_mhz_p50": statistics.median(freqs), "max_mhz": max_mhz, "gpu_busy_p50": statistics.median(busy)}
+
+
+def steam_cpu_stats(rings, min_samples=10, max_gap_s=2.5):
+    """CPU da Steam (steamwebhelper e steam, em % de um núcleo) nas amostras do ring proc próximas de gameplay
+    (game.cpu_pct >= 100). -> dict ou None com menos de min_samples amostras."""
+    game = _gameplay_times(rings)
+    if not game:
+        return None
+    series = [(g, True) for g in game]
+    rows = [v for t, v in rings.get("proc", []) if _nearest(series, game, t, max_gap_s)]
+    web = [v.get("steamweb_pct") or 0 for v in rows]
+    st = [v.get("steam_pct") or 0 for v in rows]
+    if len(rows) < min_samples:
+        return None
+    web_sorted = sorted(web)
+    p95 = web_sorted[min(len(web_sorted) - 1, math.ceil(0.95 * len(web_sorted)) - 1)]
+    return {"n": len(rows), "web_avg": statistics.fmean(web), "web_p95": p95, "web_max": max(web),
+            "steam_avg": statistics.fmean(st), "steam_max": max(st)}
+
+
+def steam_cpu_line(st):
+    return (f"- Steam durante a gameplay: steamwebhelper média {st['web_avg']:.0f}%, p95 {st['web_p95']:.0f}%, "
+            f"pico {st['web_max']:.0f}% · steam média {st['steam_avg']:.0f}% (100% = 1 núcleo, {st['n']} amostras)")
 
 
 def mem_stats_from(rings, min_samples=10):
@@ -146,22 +178,28 @@ def build_summary(session):
     info = getattr(session, "launch_info", None)
     if info:
         lines += launch_section(info)
+    with session._lock:
+        rings = {k: list(v) for k, v in session.rings.items()}
+    steam_cpu = steam_cpu_stats(rings)
     det = getattr(session, "detector", None)
+    all_stutters = [e for e in events if e["level"] == "stutter"]
+    phases = frametimes.split_phases(det.all_times, det.all_frametimes, all_stutters, session.thresholds) \
+        if det and det.all_frametimes else None
+    has_gameplay = bool(phases and len(phases["gameplay_ft"]) >= 300)
+    steam_line = [steam_cpu_line(steam_cpu)] if steam_cpu else []
     if det and det.all_frametimes:
         st = frametimes.compute_stats(det.all_frametimes)
         lines += ["## Estatísticas de frametime", "",
                   f"- Frames: {st['frames']} · FPS médio: {st['avg_fps']:.1f}",
                   f"- p50: {st['p50']:.1f} ms · p99: {st['p99']:.1f} ms · p99.9: {st['p999']:.1f} ms",
-                  f"- 1% low: {st['low1_fps']:.0f} fps · 0.1% low: {st['low01_fps']:.0f} fps", ""]
-    all_stutters = [e for e in events if e["level"] == "stutter"]
-    phases = frametimes.split_phases(det.all_times, det.all_frametimes, all_stutters, session.thresholds) \
-        if det and det.all_frametimes else None
-    if phases and len(phases["gameplay_ft"]) >= 300:
+                  f"- 1% low: {st['low1_fps']:.0f} fps · 0.1% low: {st['low01_fps']:.0f} fps"]
+        lines += ([] if has_gameplay else steam_line) + [""]
+    if has_gameplay:
         gp = frametimes.compute_stats(phases["gameplay_ft"])
         lines += ["## Gameplay (sem menus/carregamento inicial e telas de carregamento)", "",
                   f"- Frames: {gp['frames']} · FPS médio: {gp['avg_fps']:.1f}",
                   f"- p50: {gp['p50']:.1f} ms · p99: {gp['p99']:.1f} ms · p99.9: {gp['p999']:.1f} ms",
-                  f"- 1% low: {gp['low1_fps']:.0f} fps · 0.1% low: {gp['low01_fps']:.0f} fps",
+                  f"- 1% low: {gp['low1_fps']:.0f} fps · 0.1% low: {gp['low01_fps']:.0f} fps"] + steam_line + [
                   f"- Excluídos: {phases['excluded_s']:.0f} s de menus/carregamento", ""]
     stutters = phases["gameplay_events"] if phases else all_stutters
     if stutters:
@@ -183,8 +221,6 @@ def build_summary(session):
     snap_warn = [e["msg"] for e in events if e["src"] == "snapshot" and e["level"] == "warn"]
     if snap_warn:
         lines += ["## Avisos do snapshot", ""] + [f"- {w}" for w in snap_warn] + [""]
-    with session._lock:
-        rings = {k: list(v) for k, v in session.rings.items()}
     cpu_freq = cpu_freq_stats(rings, ((session.snapshot_start or {}).get("cpu_power") or {}).get("max_mhz"))
     nomes_jogo = set(session.game_seen) | ({session.game_name} - {None})
     recs = rules.build_recommendations(events, session.snapshot_start, session.context.get("get_profile", lambda: {})(),

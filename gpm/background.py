@@ -10,6 +10,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .diag.launch import STEAM_ROOTS
+
 GS_AUTOSTART_SYS = "etc/xdg/autostart/org.gnome.Software.desktop"
 GS_AUTOSTART_USER = ".config/autostart/org.gnome.Software.desktop"
 STEAM_DESKTOP_USER = ".local/share/applications/steam.desktop"
@@ -24,6 +26,8 @@ GM_START_CMD = "pgrep -x gnome-software >/dev/null && gnome-software --quit"
 GM_BLOCK = f"{GM_BEGIN}\n[custom]\nstart={GM_START_CMD}\n{GM_END}\n"
 MAIN_GROUP = "[Desktop Entry]"
 GS_SCHEMA, GS_KEY = "org.gnome.software", "download-updates"
+HTMLCACHE_DIRS = ("Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/DawnGraphiteCache",
+                  "Default/DawnWebGPUCache", "GrShaderCache", "GraphiteDawnCache", "ShaderCache")
 GS_MINIMAL = f"[Desktop Entry]\nType=Application\nName=GNOME Software\nHidden=true\n{MARK_LINE}\n"
 
 
@@ -380,6 +384,84 @@ def gm_restore(home, state_dict):
     except OSError as exc:
         return False, f"não consegui restaurar o gamemode.ini: {exc}"
     return True, "bloco do gamemode removido."
+
+
+# ---------------------------------------------------------------- A3b. cache do navegador da Steam
+def steam_root(home=None):
+    """Primeiro root da Steam que existe e tem config/, ou None."""
+    h = str(_home(home))
+    for root in STEAM_ROOTS:
+        p = Path(root.replace("~", h, 1)) if root.startswith("~") else Path(root)
+        if (p / "config").is_dir():
+            return p
+    return None
+
+
+def steam_running(run=subprocess.run):
+    for name in ("steam", "steamwebhelper"):
+        res = _run(run, ["pgrep", "-x", name])
+        if res and res.returncode == 0:
+            return True
+    return False
+
+
+def _dir_size(path):
+    total = 0
+    for dirpath, _dirs, files in os.walk(path, followlinks=False):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(dirpath, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def htmlcache_size(home=None):
+    """Bytes ocupados pelas pastas de cache apagáveis (HTMLCACHE_DIRS), ou 0."""
+    root = steam_root(home)
+    if root is None:
+        return 0
+    total = 0
+    for rel in HTMLCACHE_DIRS:
+        d = root / "config" / "htmlcache" / rel
+        if d.is_symlink() or not d.is_dir():
+            continue
+        total += _dir_size(d)
+    return total
+
+
+def htmlcache_clear(home=None, run=subprocess.run):
+    """Apaga só as pastas de cache de HTMLCACHE_DIRS (nunca cookies, Local Storage etc.). Devolve (ok, msg)."""
+    if steam_running(run):
+        return False, "Feche a Steam antes (menu da bandeja → Sair)."
+    root = steam_root(home)
+    if root is None:
+        return False, "pasta da Steam não encontrada"
+    base = root / "config" / "htmlcache"
+    real_base = os.path.realpath(base)
+    freed, errors = 0, []
+    for rel in HTMLCACHE_DIRS:
+        d = base / rel
+        if d.is_symlink():
+            try:
+                os.unlink(d)
+            except OSError as exc:
+                errors.append(f"{rel}: {exc}")
+            continue
+        if not d.is_dir():
+            continue
+        real = os.path.realpath(d)
+        if real != real_base and not real.startswith(real_base + os.sep):
+            continue
+        size = _dir_size(d)
+        try:
+            shutil.rmtree(d)
+            freed += size
+        except OSError as exc:
+            errors.append(f"{rel}: {exc}")
+    if errors:
+        return False, "não consegui apagar: " + "; ".join(errors)
+    return True, f"Cache do navegador da Steam limpo ({freed // (1024 * 1024)} MB liberados)."
 
 
 # ---------------------------------------------------------------- A4. estado

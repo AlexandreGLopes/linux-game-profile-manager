@@ -274,7 +274,9 @@ class ExternalProcessCollector(Collector):
         self.prev, self.prev_t = cur, now
         usage.sort(reverse=True)
         self.sample({"top_name": usage[0][2] if usage else "", "top_pct": round(usage[0][0], 1) if usage else 0,
-                     "fossilize_pct": round(sum(p for p, _i, c in usage if c.startswith("fossilize")), 1)})
+                     "fossilize_pct": round(sum(p for p, _i, c in usage if c.startswith("fossilize")), 1),
+                     "steamweb_pct": round(sum(p for p, _i, c in usage if c == "steamwebhelper"), 1),
+                     "steam_pct": round(sum(p for p, _i, c in usage if c == "steam"), 1)})
         thr = self.th.external_cpu_pct
         if usage and usage[0][0] > thr:
             top = ", ".join(f"{c} {p:.0f}%" for p, _i, c in usage[:5] if p > 5)

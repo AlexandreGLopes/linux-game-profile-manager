@@ -117,9 +117,9 @@ def build_recommendations(events, snapshot=None, profile=None, launch=None, game
         acoes = []
         for n in names:
             if n == "steamwebhelper":
-                acoes.append("Feche as janelas da Steam (biblioteca, loja, amigos) enquanto joga; se não usar o overlay "
-                             "da Steam, desative-o nas propriedades do jogo. O steamwebhelper é a interface web da Steam "
-                             "e consome CPU enquanto ela está aberta.")
+                acoes.append("Use a aba Ajustes → Segundo plano: Steam na bandeja (-silent) ou modo pequeno, e siga a "
+                             "lista de verificação da Steam. Compare a linha 'Steam durante a gameplay' entre sessões "
+                             "para saber o que ajudou.")
             elif n.startswith("fossilize"):
                 acoes.append("Espere o processamento de shaders da Steam terminar antes de jogar (ou desative "
                              "'Permitir processamento de shaders Vulkan em segundo plano' nas configurações da Steam → Downloads).")

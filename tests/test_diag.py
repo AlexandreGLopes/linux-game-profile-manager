@@ -4,12 +4,14 @@ import tempfile
 import time
 import unittest
 import zipfile
+from collections import deque
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from gpm.diag.collectors import journal, processes, snapshot, system  # noqa: E402
 from gpm.diag.collectors import frames  # noqa: E402
+from gpm.diag import frametimes  # noqa: E402
 from gpm.diag.config import Thresholds  # noqa: E402
 from gpm.diag.collectors.base import Collector  # noqa: E402
 from gpm.diag.session import Session  # noqa: E402
@@ -232,7 +234,8 @@ class RecommendationTest(unittest.TestCase):
         self.assertEqual(len(recs), 1)
         nomes = recs[0]["title"].split("(")[1].rstrip(")").split(", ")
         self.assertEqual(nomes, ["steamwebhelper"])
-        self.assertIn("janelas da Steam", recs[0]["action"])
+        self.assertIn("aba Ajustes → Segundo plano", recs[0]["action"])
+        self.assertIn("Steam durante a gameplay", recs[0]["action"])
 
     def test_only_steam_gives_no_external_recommendation(self):
         from gpm.diag import rules
@@ -450,7 +453,7 @@ class LauncherExcludedTest(unittest.TestCase):
 
     def _tick(self, ticks):
         import time as _t
-        for pid in (10, 11):
+        for pid in (10, 11, 12, 13):
             if (Path(self.root) / str(pid)).exists():
                 text = (Path(self.root) / str(pid) / "stat").read_text()
                 comm = text[text.index("(") + 1:text.rindex(")")]
@@ -467,6 +470,18 @@ class LauncherExcludedTest(unittest.TestCase):
         nomes = [n for n, _p in warns[0]["data"]["top"]]
         self.assertEqual(nomes, ["steamwebhelper"])
         self.assertEqual(self.c._steam_game, {10: True, 11: False})
+
+    def test_steam_columns_sum_webhelpers_and_zero_when_idle(self):
+        fake_proc(self.root, 12, "steamwebhelper", "steamwebhelper", 0, env=False)
+        fake_proc(self.root, 13, "steam", "steam", 0, env=False)
+        self._tick(0)
+        self._tick(50)
+        v = self.s.latest["proc"]
+        self.assertEqual(v["steamweb_pct"], 100.0)   # 2 x 50 ticks (CLK_TCK=100) em 1 s
+        self.assertEqual(v["steam_pct"], 50.0)
+        self._tick(50)   # ninguém usou CPU
+        v = self.s.latest["proc"]
+        self.assertEqual((v["steamweb_pct"], v["steam_pct"]), (0, 0))
 
     def test_cache_drops_vanished_pid(self):
         import shutil
@@ -650,6 +665,51 @@ class CpuStuckRuleTest(unittest.TestCase):
         st = report.cpu_freq_stats(rings, 4900)
         self.assertEqual(st, {"gameplay_max_mhz_p50": 2100, "max_mhz": 4900, "gpu_busy_p50": 60})
         self.assertIsNone(report.cpu_freq_stats({"game": rings["game"][:10], "cpu": rings["cpu"]}, 4900))
+
+
+class SteamCpuTest(unittest.TestCase):
+    @staticmethod
+    def _rings(n_proc=20, web=lambda i: float(i)):
+        return {"game": [(i * 1.0, {"cpu_pct": 150}) for i in range(n_proc)],
+                "proc": [(i * 1.0, {"steamweb_pct": web(i), "steam_pct": 2.0}) for i in range(n_proc)]}
+
+    def test_stats_values(self):
+        from gpm.diag import report
+        st = report.steam_cpu_stats(self._rings())
+        self.assertEqual(st["n"], 20)
+        self.assertAlmostEqual(st["web_avg"], 9.5)
+        self.assertEqual(st["web_p95"], 18)
+        self.assertEqual(st["web_max"], 19)
+        self.assertEqual(st["steam_avg"], 2.0)
+
+    def test_only_near_gameplay(self):
+        from gpm.diag import report
+        r = self._rings()
+        r["proc"] += [(100.0 + i, {"steamweb_pct": 99.0, "steam_pct": 99.0}) for i in range(20)]  # fora da gameplay
+        st = report.steam_cpu_stats(r)
+        self.assertEqual(st["n"], 20)
+        self.assertEqual(st["web_max"], 19)
+        r["game"] = [(t, {"cpu_pct": 50}) for t, _v in r["game"]]   # sem gameplay
+        self.assertIsNone(report.steam_cpu_stats(r))
+
+    def test_none_with_few_samples(self):
+        from gpm.diag import report
+        self.assertIsNone(report.steam_cpu_stats(self._rings(n_proc=9)))
+
+    def test_summary_line(self):
+        from gpm.diag import report
+        s = Session(collectors=[])
+        for src, rows in self._rings(web=lambda i: 10.0).items():
+            for t, v in rows:
+                s.rings.setdefault(src, deque()).append((t, v))
+        s.detector = frametimes.StutterDetector()
+        for i in range(100):
+            s.detector.feed(1000.0 + i * 0.0167, 16.7)
+        text = report.build_summary(s)
+        self.assertIn("- Steam durante a gameplay: steamwebhelper média 10%, p95 10%, pico 10% · steam média 2% "
+                      "(100% = 1 núcleo, 20 amostras)", text)
+        s.rings.pop("proc")
+        self.assertNotIn("Steam durante a gameplay", report.build_summary(s))
 
 
 class Pl1LimitTest(unittest.TestCase):
