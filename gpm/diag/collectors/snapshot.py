@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from ... import hardware, sysinfo, tweaks
+from ... import hardware, state, sysinfo, tweaks
 from ...display import layout as L
 from ...gpu import amd, nvidia
 from .system import read_rapl
@@ -126,6 +126,11 @@ def take_snapshot(ctx=None, rebar=True):
         snap["tweaks"] = tweaks.tweaks_status()
     except Exception:
         snap["tweaks"] = None
+    try:   # só o que a verificação dos ajustes usa (o estado inteiro tem preferências da interface)
+        st = state.load()
+        snap["machine_state"] = {k: st[k] for k in ("system_power_profile_previous", "nvidia_previous") if k in st}
+    except Exception:
+        snap["machine_state"] = {}
     snap_nv = nvidia_snapshot(gpus)
     if snap_nv:
         snap["nvidia"] = snap_nv

@@ -382,3 +382,82 @@ def capture(pid, proc="/proc"):
     else:
         info["external"] = external_vars({}, env)
     return info
+
+
+# ------------------------------------------------------------ sonda do processo
+def _probe_libs(pid, proc):
+    """Procura as camadas Vulkan nos maps (em streaming; só o nome do arquivo). None nas duas se não der para ler."""
+    found = {"mangohud": False, "steam_overlay": False}
+    try:
+        with open(f"{proc}/{pid}/maps", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = line.split(None, 5)
+                if len(parts) < 6:
+                    continue
+                name = os.path.basename(parts[5].strip())
+                if "libMangoHud" in name:
+                    found["mangohud"] = True
+                if "steamoverlayvulkanlayer" in name:
+                    found["steam_overlay"] = True
+                if all(found.values()):
+                    break
+    except OSError:
+        return {"mangohud": None, "steam_overlay": None}
+    return found
+
+
+def _probe_ntsync(pid, proc):
+    fd_dir = f"{proc}/{pid}/fd"
+    try:
+        names = os.listdir(fd_dir)
+    except OSError:
+        return None
+    for n in names:
+        try:
+            if os.readlink(f"{fd_dir}/{n}") == "/dev/ntsync":
+                return True
+        except OSError:
+            continue   # fd que fechou no meio da leitura
+    return False
+
+
+def _probe_steam_silent(proc):
+    """True se o primeiro processo steam tem -silent no cmdline; None se não há processo Steam."""
+    try:
+        pids = sorted((d for d in os.listdir(proc) if d.isdigit()), key=int)
+    except OSError:
+        return None
+    for d in pids:
+        try:
+            comm = Path(f"{proc}/{d}/comm").read_text(encoding="utf-8", errors="replace").strip()
+            if comm != "steam":
+                continue
+            args = Path(f"{proc}/{d}/cmdline").read_bytes().decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        if any(os.path.basename(a) == "steam" for a in args):
+            return "-silent" in args
+    return None
+
+
+def probe_process(pid, proc="/proc"):
+    """Efeitos observáveis no processo do jogo: camadas Vulkan carregadas, /dev/ntsync aberto e Steam com -silent."""
+    return {"libs": _probe_libs(pid, proc), "ntsync_fd": _probe_ntsync(pid, proc),
+            "steam_silent": _probe_steam_silent(proc)}
+
+
+def merge_probes(a, b):
+    """Combina duas sondas com OR: True vence False, que vence None."""
+    if not a:
+        return b
+    if not b:
+        return a
+
+    def orv(x, y):
+        if x is True or y is True:
+            return True
+        return False if (x is False or y is False) else None
+    return {"libs": {k: orv((a.get("libs") or {}).get(k), (b.get("libs") or {}).get(k))
+                     for k in ("mangohud", "steam_overlay")},
+            "ntsync_fd": orv(a.get("ntsync_fd"), b.get("ntsync_fd")),
+            "steam_silent": orv(a.get("steam_silent"), b.get("steam_silent"))}

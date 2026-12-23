@@ -119,6 +119,9 @@ def find_game_pids(proc="/proc", is_tool=None):
     return best, tree
 
 
+PROBE_EVERY_S = 15.0
+
+
 class GameDetector(Collector):
     """Reavalia a cada 5 s e publica session.game_pid / session.game_tree / session.game_name."""
     src = "game"
@@ -128,10 +131,13 @@ class GameDetector(Collector):
         super().__init__(session)
         self._seen_appids = set()   # AppIDs cujos eventos de configuração efetiva já foram emitidos
         self._captured_pid = None
+        self._last_probe = 0.0
 
     def _capture(self, pid):
         """Lê comando da Steam + ambiente do processo. Falha não derruba o coletor."""
         self._captured_pid = pid
+        self.session.run_probe(pid, reset=True)
+        self._last_probe = time.monotonic()
         try:
             info = launch.capture(pid)
         except Exception:
@@ -166,7 +172,15 @@ class GameDetector(Collector):
             self.session.emit(self.src, "warn", "o comando da Steam não tem %command%: as variáveis não valem",
                               {"kind": "launch"})
 
+    def _probe_periodic(self):
+        """Repete a sonda a cada 15 s com o jogo vivo (as camadas Vulkan podem carregar depois do primeiro instante)."""
+        pid = self.session.game_pid
+        if pid and pid == self._captured_pid and time.monotonic() - self._last_probe >= PROBE_EVERY_S:
+            self._last_probe = time.monotonic()
+            self.session.run_probe(pid)
+
     def tick(self):
+        self._probe_periodic()
         if self.session.game_override is not None:
             pid = self.session.game_override
             self.session.game_pid = pid

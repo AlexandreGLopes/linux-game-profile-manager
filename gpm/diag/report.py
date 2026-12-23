@@ -6,7 +6,7 @@ import time
 from collections import Counter
 
 from .. import tweaks
-from . import frametimes, rules
+from . import frametimes, rules, verify
 
 
 def fmt_duration(seconds):
@@ -159,6 +159,39 @@ def cpu_thermal_stats(rings, min_samples=30):
             "pl1_min": min(pl1) if pl1 else None, "pl1_max": max(pl1) if pl1 else None}
 
 
+def gpu_clock_stats(rings, min_samples=10, max_gap_s=0.5):
+    """Mediana do clock gráfico (sclk) nas amostras de gameplay com a GPU a 50% ou mais.
+    -> {'sclk_p50', 'n'} ou None com menos de min_samples amostras."""
+    game = _gameplay_times(rings)
+    if not game:
+        return None
+    series = [(g, True) for g in game]
+    clocks = [v["sclk"] for t, v in rings.get("gpu", [])
+              if v.get("sclk") and (v.get("busy") or 0) >= 50 and _nearest(series, game, t, max_gap_s)]
+    if len(clocks) < min_samples:
+        return None
+    return {"sclk_p50": statistics.median(clocks), "n": len(clocks)}
+
+
+def verify_section(checks):
+    lines = ["## Verificação dos ajustes", "", "| Ajuste | Onde | Esperado | Observado | Situação |", "|---|---|---|---|---|"]
+    for c in checks:
+        lines.append(f"| {_cell(c['name'])} | {_cell(c['where'])} | {_cell(c['expected'])} | {_cell(c['observed'], 80)} | "
+                     f"{verify.STATUS_TEXT[c['status']]} |")
+    return lines + [""]
+
+
+def verify_failures(checks):
+    bad = [c for c in checks if c["status"] in ("sem_efeito", "parcial")]
+    if not bad:
+        return []
+    lines = ["## Ajustes que não surtiram efeito", ""]
+    for c in bad:
+        mark = "✗" if c["status"] == "sem_efeito" else "◐"
+        lines.append(f"- {mark} {c['name']}: {c['observed']}")
+    return lines + [""]
+
+
 def warn_group_key(msg):
     """Chave de agrupamento dos avisos: corta no primeiro ':' ou ' [' e, se passar de 80 caracteres, no último
     espaço antes de 80 (com reticências). O detalhe entre colchetes varia e já aparece nos eventos."""
@@ -188,9 +221,11 @@ def build_summary(session):
     if pl1:
         lines.insert(6 if ajustes else 5, f"- Limite de potência da CPU (PL1): {pl1['effective_w']:.0f} W "
                                           f"(máximo {pl1['max_w']:.0f} W)" + (" — abaixo do máximo" if pl1["low"] else ""))
+    hdr_idx = 5 + bool(ajustes) + bool(pl1)   # onde entra a linha 'Verificação'
     info = getattr(session, "launch_info", None)
     if info:
         lines += launch_section(info)
+    verify_idx = len(lines)
     with session._lock:
         rings = {k: list(v) for k, v in session.rings.items()}
     steam_cpu = steam_cpu_stats(rings)
@@ -199,6 +234,7 @@ def build_summary(session):
     phases = frametimes.split_phases(det.all_times, det.all_frametimes, all_stutters, session.thresholds) \
         if det and det.all_frametimes else None
     has_gameplay = bool(phases and len(phases["gameplay_ft"]) >= 300)
+    gp = None
     steam_line = [steam_cpu_line(steam_cpu)] if steam_cpu else []
     if det and det.all_frametimes:
         st = frametimes.compute_stats(det.all_frametimes)
@@ -234,11 +270,21 @@ def build_summary(session):
     snap_warn = [e["msg"] for e in events if e["src"] == "snapshot" and e["level"] == "warn"]
     if snap_warn:
         lines += ["## Avisos do snapshot", ""] + [f"- {w}" for w in snap_warn] + [""]
+    cpu_thermal = cpu_thermal_stats(rings)
     cpu_freq = cpu_freq_stats(rings, ((session.snapshot_start or {}).get("cpu_power") or {}).get("max_mhz"))
     nomes_jogo = set(session.game_seen) | ({session.game_name} - {None})
     recs = rules.build_recommendations(events, session.snapshot_start, session.context.get("get_profile", lambda: {})(),
                                        getattr(session, "launch_info", None), game_names=nomes_jogo, cpu_freq=cpu_freq,
-                                       mem_stats=mem_stats_from(rings), cpu_thermal=cpu_thermal_stats(rings))
+                                       mem_stats=mem_stats_from(rings), cpu_thermal=cpu_thermal)
+    stats = {"thermal": cpu_thermal, "freq": cpu_freq, "frame": gp, "gpu_clock": gpu_clock_stats(rings)}
+    checks = verify.build_checks(session.snapshot_start, getattr(session, "snapshot_end", None), info,
+                                 getattr(session, "launch_probe", None), stats, events,
+                                 (session.snapshot_start or {}).get("machine_state"),
+                                 getattr(session, "launch_probe_count", None))
+    session.verify_checks = checks
+    if checks:
+        lines[verify_idx:verify_idx] = verify_section(checks)
+        lines.insert(hdr_idx, verify.count_line(checks))
     if recs:
         lines += ["## Recomendações", ""]
         for r in recs:
@@ -248,4 +294,5 @@ def build_summary(session):
         lines += ["## Avisos durante a gravação", ""]
         lines += [f"- [{src}] {msg} (×{n})" for (src, msg), n in warns.most_common(20)]
         lines.append("")
+    lines += verify_failures(checks)
     return "\n".join(lines)

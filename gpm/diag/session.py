@@ -52,6 +52,9 @@ class Session:
         self.snapshot_start = {}
         self.snapshot_end = {}
         self.launch_info = None              # configuração efetiva do jogo (diag.launch.capture)
+        self.launch_probe = None             # efeitos observados no processo (diag.launch.probe_process)
+        self.launch_probe_count = 0          # sondas bem-sucedidas (detecção, periódicas e a final)
+        self.verify_checks = []              # verificação dos ajustes (diag.verify), calculada no resumo
         self.extra_collectors = collectors   # None = padrão
         self._threads = []
         self.detector = None                 # StutterDetector (coletor de frametimes)
@@ -140,6 +143,7 @@ class Session:
         self.running = False
         self.stop_event.set()
         self.ended = time.time()
+        self._probe_again()
         for t in self._threads:
             t.join(timeout=1.5)
         self._finish_launch()
@@ -156,6 +160,25 @@ class Session:
         self.flush()
         self.write_summary()
 
+    def _probe_again(self):
+        """Segunda sonda perto do fim, se o jogo ainda estiver vivo (o MangoHud às vezes carrega depois do
+        primeiro instante). Combina com a primeira por OR."""
+        pid = self.game_pid
+        if not pid or not os.path.isdir(f"/proc/{pid}"):
+            return
+        self.run_probe(pid)
+
+    def run_probe(self, pid, reset=False):
+        """Sonda o processo e combina com as anteriores por OR. reset=True descarta as anteriores (jogo novo)."""
+        try:
+            result = launch.probe_process(pid)
+        except Exception:
+            return
+        if reset:
+            self.launch_probe, self.launch_probe_count = None, 0
+        self.launch_probe = launch.merge_probes(self.launch_probe, result)
+        self.launch_probe_count += 1
+
     def _finish_launch(self):
         """Relê o comando da Steam (pode ter mudado durante a gravação) e grava launch.json."""
         info = self.launch_info
@@ -167,6 +190,8 @@ class Session:
                 end = launch.redact_home(now["options"]) if now else None
                 if end is not None and end != info.get("options"):
                     info["options_end"] = end
+            if self.launch_probe is not None:
+                info["probe"] = self.launch_probe
             (self.dir / "launch.json").write_text(json.dumps(info, indent=2, ensure_ascii=False, default=str))
         except Exception as exc:
             self.emit("session", "warn", f"launch.json falhou: {exc}")
@@ -217,6 +242,8 @@ class Session:
         from . import report
         text = report.build_summary(self)
         (self.dir / "summary.md").write_text(text, encoding="utf-8")
+        (self.dir / "verify.json").write_text(json.dumps(self.verify_checks, indent=2, ensure_ascii=False, default=str),
+                                              encoding="utf-8")
         return text
 
     # ------------------------------------------------------------ exportação

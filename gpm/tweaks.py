@@ -168,7 +168,7 @@ def tweaks_status(run=subprocess.run, root="/", state_dict=None, home=None):
     bg["gs"]["download_updates_original"] = background.gs_original(state_dict)
     bg["steam_silent"]["applied"] = bool((state_dict.get("background") or {}).get("steam_silent"))
     return {"thermald": thermald_status(run, root), "thp": thp, "rapl": rapl_status(root, state_dict),
-            "background": bg}
+            "background": bg, "zram": {"managed": zram_managed(root)}}
 
 
 def active_summary(status):
