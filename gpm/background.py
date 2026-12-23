@@ -1,0 +1,414 @@
+"""Programas em segundo plano que roubam CPU durante o jogo (gnome-software e Steam). Sem Gtk.
+
+Tudo é configuração do usuário (sem root). Todas as funções aceitam `home`, `run` e `sys_root` para teste.
+O estado do app entra e sai por `state_dict` (as funções mutam o dict e quem salva é a aba).
+"""
+import os
+import re
+import shlex
+import shutil
+import subprocess
+from pathlib import Path
+
+GS_AUTOSTART_SYS = "etc/xdg/autostart/org.gnome.Software.desktop"
+GS_AUTOSTART_USER = ".config/autostart/org.gnome.Software.desktop"
+STEAM_DESKTOP_USER = ".local/share/applications/steam.desktop"
+STEAM_DESKTOP_SYS = "usr/share/applications/steam.desktop"
+STEAM_AUTOSTART_USER = ".config/autostart/steam.desktop"
+GAMEMODE_INI = ".config/gamemode.ini"
+MARK_KEY = "X-GPM-Managed"
+MARK_LINE = f"{MARK_KEY}=true"
+GM_BEGIN = "; >>> game-profile-manager"
+GM_END = "; <<< game-profile-manager"
+GM_START_CMD = "pgrep -x gnome-software >/dev/null && gnome-software --quit"
+GM_BLOCK = f"{GM_BEGIN}\n[custom]\nstart={GM_START_CMD}\n{GM_END}\n"
+MAIN_GROUP = "[Desktop Entry]"
+GS_SCHEMA, GS_KEY = "org.gnome.software", "download-updates"
+GS_MINIMAL = f"[Desktop Entry]\nType=Application\nName=GNOME Software\nHidden=true\n{MARK_LINE}\n"
+
+
+def _home(home):
+    return Path(home) if home is not None else Path.home()
+
+
+def _sys(sys_root):
+    return Path(sys_root)
+
+
+def _run(run, cmd, timeout=5):
+    """Executa o comando; devolve o CompletedProcess ou None se não pôde rodar."""
+    try:
+        return run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8", newline="") as fh:
+            return fh.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _write_atomic(path, text):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".gpm-tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+# ---------------------------------------------------------------- .desktop (só o grupo [Desktop Entry])
+def _main_range(lines):
+    """(início, fim) das linhas do grupo [Desktop Entry] (fim exclusivo), ou None."""
+    start = None
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s.startswith("["):
+            if start is not None:
+                return start, i
+            if s == MAIN_GROUP:
+                start = i + 1
+    return (start, len(lines)) if start is not None else None
+
+
+def _exec_line(text):
+    """Índice (na lista de linhas com fim de linha) do Exec= do grupo principal, ou None."""
+    lines = text.splitlines(keepends=True)
+    rng = _main_range(lines)
+    if rng is None:
+        return None
+    for i in range(*rng):
+        if lines[i].startswith("Exec="):
+            return i
+    return None
+
+
+def _split_eol(line):
+    body = line.rstrip("\r\n")
+    return body, line[len(body):]
+
+
+def _first_token_end(value):
+    if value[:1] in ("'", '"'):
+        quote, i = value[0], 1
+        while i < len(value):
+            if value[i] == "\\":
+                i += 2
+                continue
+            if value[i] == quote:
+                return i + 1
+            i += 1
+        return len(value)
+    m = re.search(r"\s", value)
+    return m.start() if m else len(value)
+
+
+def _tokens(value):
+    try:
+        return shlex.split(value)
+    except ValueError:
+        return value.split()
+
+
+def has_silent(text):
+    i = _exec_line(text)
+    if i is None:
+        return False
+    body, _ = _split_eol(text.splitlines(keepends=True)[i])
+    return "-silent" in _tokens(body[5:])[1:]
+
+
+def add_silent(text):
+    lines = text.splitlines(keepends=True)
+    i = _exec_line(text)
+    if i is None or has_silent(text):
+        return text
+    body, eol = _split_eol(lines[i])
+    value = body[5:]
+    cut = _first_token_end(value)
+    lines[i] = "Exec=" + value[:cut] + " -silent" + value[cut:] + eol
+    return "".join(lines)
+
+
+def remove_silent(text):
+    lines = text.splitlines(keepends=True)
+    i = _exec_line(text)
+    if i is None:
+        return text
+    body, eol = _split_eol(lines[i])
+    new = re.sub(r"\s+-silent(?=\s|$)", "", body)
+    lines[i] = new + eol
+    return "".join(lines)
+
+
+def has_mark(text):
+    lines = text.splitlines()
+    rng = _main_range(text.splitlines(keepends=True))
+    return rng is not None and any(lines[i].strip() == MARK_LINE for i in range(*rng))
+
+
+def _set_key(text, key, value):
+    """Define key=value no grupo principal (troca as linhas existentes da chave ou acrescenta no fim do grupo)."""
+    lines = text.splitlines(keepends=True)
+    rng = _main_range(lines)
+    if rng is None:
+        return text
+    start, end = rng
+    kept = [ln for j, ln in enumerate(lines)
+            if not (start <= j < end and ln.split("=", 1)[0].strip() == key and "=" in ln)]
+    removed = len(lines) - len(kept)
+    end -= removed
+    last = end
+    while last > start and not kept[last - 1].strip():
+        last -= 1
+    prev = kept[last - 1] if last > start else None
+    if prev is not None and not prev.endswith("\n"):
+        kept[last - 1] = prev + "\n"
+    elif prev is None and last > 0 and not kept[last - 1].endswith("\n"):
+        kept[last - 1] += "\n"
+    kept.insert(last, f"{key}={value}\n")
+    return "".join(kept)
+
+
+def _main_value(text, key):
+    lines = text.splitlines()
+    rng = _main_range(text.splitlines(keepends=True))
+    if rng is None:
+        return None
+    for i in range(*rng):
+        if lines[i].startswith(key + "="):
+            return lines[i].split("=", 1)[1].strip()
+    return None
+
+
+# ---------------------------------------------------------------- A1. gnome-software
+def gs_installed(run=subprocess.run, sys_root="/"):
+    return bool(shutil.which("gnome-software")) or (_sys(sys_root) / GS_AUTOSTART_SYS).exists()
+
+
+def gs_running(run=subprocess.run):
+    res = _run(run, ["pgrep", "-x", "gnome-software"])
+    return bool(res and res.returncode == 0)
+
+
+def gs_quit(run=subprocess.run):
+    if not gs_running(run):
+        return True, "gnome-software não estava rodando."
+    res = _run(run, ["gnome-software", "--quit"], timeout=5)
+    if res is None:
+        return False, "não consegui fechar o gnome-software."
+    if res.returncode != 0:
+        return False, (res.stderr or "").strip() or "gnome-software --quit falhou."
+    return True, "gnome-software fechado."
+
+
+def gs_download_updates(run=subprocess.run):
+    """True/False, ou None se a schema ou a chave não existe."""
+    res = _run(run, ["gsettings", "get", GS_SCHEMA, GS_KEY])
+    if res is None or res.returncode != 0:
+        return None
+    out = (res.stdout or "").strip()
+    return {"true": True, "false": False}.get(out)
+
+
+def gs_set_download_updates(value, run=subprocess.run):
+    res = _run(run, ["gsettings", "set", GS_SCHEMA, GS_KEY, "true" if value else "false"])
+    if res is None or res.returncode != 0:
+        return False, ((res.stderr or "").strip() if res else "") or "gsettings falhou."
+    return True, f"download-updates = {'true' if value else 'false'}."
+
+
+def remember_gs_original(state_dict, value):
+    bg = state_dict.setdefault("background", {})
+    if "gs_download_updates_original" not in bg and isinstance(value, bool):
+        bg["gs_download_updates_original"] = value
+    return state_dict
+
+
+def gs_original(state_dict):
+    val = (state_dict.get("background") or {}).get("gs_download_updates_original")
+    return val if isinstance(val, bool) else None
+
+
+def forget_gs_original(state_dict):
+    (state_dict.get("background") or {}).pop("gs_download_updates_original", None)
+    return state_dict
+
+
+def gs_autostart_hidden(home=None):
+    text = _read(_home(home) / GS_AUTOSTART_USER)
+    return bool(text and has_mark(text) and _main_value(text, "Hidden") == "true")
+
+
+def gs_autostart_disable_apply(home=None, sys_root="/"):
+    user = _home(home) / GS_AUTOSTART_USER
+    if user.exists():
+        text = _read(user)
+        if text is None or not has_mark(text):
+            return False, "já existe um autostart do gnome-software criado fora do app"
+    sys_text = _read(_sys(sys_root) / GS_AUTOSTART_SYS)
+    text = _set_key(sys_text, "Hidden", "true") if sys_text and _main_range(sys_text.splitlines(keepends=True)) \
+        else GS_MINIMAL
+    text = _set_key(text, MARK_KEY, "true")
+    try:
+        _write_atomic(user, text)
+    except OSError as exc:
+        return False, f"não consegui criar o autostart: {exc}"
+    return True, "gnome-software não inicia mais com a sessão."
+
+
+def gs_autostart_disable_restore(home=None):
+    user = _home(home) / GS_AUTOSTART_USER
+    if not user.exists():
+        return True, "autostart do gnome-software já estava no padrão."
+    text = _read(user)
+    if text is None or not has_mark(text):
+        return True, "autostart do gnome-software não é do app: mantido."
+    try:
+        user.unlink()
+    except OSError as exc:
+        return False, f"não consegui apagar o autostart: {exc}"
+    return True, "gnome-software volta a iniciar com a sessão."
+
+
+# ---------------------------------------------------------------- A2. Steam -silent
+def steam_silent_apply(home=None, sys_root="/"):
+    h = _home(home)
+    user, sysf, auto = h / STEAM_DESKTOP_USER, _sys(sys_root) / STEAM_DESKTOP_SYS, h / STEAM_AUTOSTART_USER
+    try:
+        if user.exists():
+            text = _read(user)
+            if text is None:
+                return False, "não consegui ler o atalho da Steam"
+            _write_atomic(user, add_silent(text))
+        elif sysf.exists():
+            text = _read(sysf)
+            if text is None:
+                return False, "não consegui ler o atalho da Steam"
+            _write_atomic(user, _set_key(add_silent(text), MARK_KEY, "true"))
+        else:
+            return False, "atalho da Steam não encontrado"
+        if auto.exists():
+            text = _read(auto)
+            if text is not None:
+                _write_atomic(auto, add_silent(text))
+    except OSError as exc:
+        return False, f"não consegui alterar o atalho da Steam: {exc}"
+    return True, "Steam abrirá na bandeja (-silent)."
+
+
+def steam_silent_restore(home=None):
+    h = _home(home)
+    user, auto = h / STEAM_DESKTOP_USER, h / STEAM_AUTOSTART_USER
+    try:
+        if user.exists():
+            text = _read(user)
+            if text is not None and has_mark(text):
+                user.unlink()
+            elif text is not None:
+                _write_atomic(user, remove_silent(text))
+        if auto.exists():
+            text = _read(auto)
+            if text is not None:
+                _write_atomic(auto, remove_silent(text))
+    except OSError as exc:
+        return False, f"não consegui restaurar o atalho da Steam: {exc}"
+    return True, "Steam volta a abrir a janela normal."
+
+
+def steam_silent_status(home=None):
+    h = _home(home)
+    text = _read(h / STEAM_DESKTOP_USER)
+    auto = _read(h / STEAM_AUTOSTART_USER)
+    return {"desktop": bool(text and has_silent(text)), "autostart": None if auto is None else has_silent(auto)}
+
+
+# ---------------------------------------------------------------- A3. gamemode fecha o gnome-software
+def gm_block_present(home=None):
+    text = _read(_home(home) / GAMEMODE_INI)
+    return bool(text and GM_BEGIN in text and GM_END in text)
+
+
+def gm_apply(home, state_dict):
+    """Acrescenta o bloco marcado. Muta state_dict (gm_created_file); quem salva é a aba."""
+    path = _home(home) / GAMEMODE_INI
+    try:
+        if not path.exists():
+            _write_atomic(path, GM_BLOCK)
+            state_dict.setdefault("background", {})["gm_created_file"] = True
+            return True, "gamemode fechará o gnome-software ao abrir um jogo."
+        text = _read(path)
+        if text is None:
+            return False, "não consegui ler o gamemode.ini"
+        if GM_BEGIN in text and GM_END in text:
+            return True, "bloco do gamemode já estava presente."
+        if text and not text.endswith("\n"):
+            text += "\n"
+        _write_atomic(path, text + ("\n" if text.strip() else "") + GM_BLOCK)
+    except OSError as exc:
+        return False, f"não consegui alterar o gamemode.ini: {exc}"
+    return True, "gamemode fechará o gnome-software ao abrir um jogo."
+
+
+def gm_restore(home, state_dict):
+    path = _home(home) / GAMEMODE_INI
+    bg = state_dict.setdefault("background", {})
+    created = bg.pop("gm_created_file", False)
+    text = _read(path)
+    if text is None:
+        return True, "gamemode.ini já estava no padrão."
+    lines = text.splitlines(keepends=True)
+    b = next((i for i, ln in enumerate(lines) if ln.strip() == GM_BEGIN), None)
+    e = next((i for i, ln in enumerate(lines) if b is not None and i > b and ln.strip() == GM_END), None)
+    if b is None or e is None:
+        return True, "bloco do gamemode não estava presente."
+    if b > 0 and not lines[b - 1].strip():
+        b -= 1
+    new = "".join(lines[:b] + lines[e + 1:])
+    try:
+        if created and not new.strip():
+            path.unlink()
+        else:
+            _write_atomic(path, new)
+    except OSError as exc:
+        return False, f"não consegui restaurar o gamemode.ini: {exc}"
+    return True, "bloco do gamemode removido."
+
+
+# ---------------------------------------------------------------- A4. estado
+def background_status(home=None, run=subprocess.run, sys_root="/"):
+    return {"gs": {"installed": gs_installed(run, sys_root), "running": gs_running(run),
+                   "download_updates": gs_download_updates(run), "autostart_hidden": gs_autostart_hidden(home)},
+            "steam_silent": steam_silent_status(home),
+            "gm_quit_gs": gm_block_present(home)}
+
+
+# ---------------------------------------------------------------- A5. reverter tudo
+def background_restore_all(home, run, state_dict):
+    """Desfaz tudo do segundo plano que estiver ativo; continua mesmo se um item falhar. Devolve (ok, mensagens)."""
+    msgs, ok = [], True
+
+    def step(result):
+        nonlocal ok
+        ok = ok and result[0]
+        msgs.append(result[1])
+    orig = gs_original(state_dict)
+    gs_failed = False
+    if orig is not None and gs_download_updates(run) is not None:
+        res = gs_set_download_updates(orig, run)
+        gs_failed = not res[0]
+        step(res)
+    step(gs_autostart_disable_restore(home))
+    step(steam_silent_restore(home))
+    step(gm_restore(home, state_dict))
+    state_dict.pop("background", None)
+    if gs_failed:   # mantém o original para uma nova tentativa
+        remember_gs_original(state_dict, orig)
+    return ok, msgs

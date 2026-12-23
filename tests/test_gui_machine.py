@@ -408,6 +408,26 @@ class TweaksTabGui(unittest.TestCase):
         self.assertFalse(tab.pl1_restore.get_sensitive())   # sem original deste boot
         self.assertNotIn("Traceback", self.env.err.getvalue())
 
+    def test_background_section_with_fake_status(self):
+        status = fake_status()
+        status["background"] = {
+            "gs": {"installed": True, "running": True, "download_updates": False, "download_updates_original": True,
+                   "autostart_hidden": False},
+            "steam_silent": {"desktop": False, "autostart": None, "applied": True}, "gm_quit_gs": True}
+        tab = self.build(status)
+        self.assertTrue(tab.gs_group.get_visible())
+        self.assertEqual(tab.gs_state.get_text(), "gnome-software: rodando")
+        self.assertTrue(tab.gs_quit_btn.get_sensitive())
+        self.assertTrue(tab.gs_dl_check.get_active())
+        self.assertFalse(tab.gs_auto_check.get_active())
+        self.assertTrue(tab.gm_check.get_active())
+        self.assertTrue(tab.steam_warn.get_visible())   # atalho reescrito pela Steam
+        self.assertIn("gnome-software sem baixar atualizações", tab.overall_label.get_text())
+        status["background"]["gs"]["installed"] = False
+        tab.refresh()
+        self.assertFalse(tab.gs_group.get_visible())
+        self.assertNotIn("Traceback", self.env.err.getvalue())
+
     def test_thp_apply_remembers_original_then_restore(self):
         import gpm.state as st
         tab = self.build(fake_status())

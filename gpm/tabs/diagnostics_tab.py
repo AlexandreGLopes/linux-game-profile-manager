@@ -6,7 +6,7 @@ from pathlib import Path
 
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gio, GLib, Gtk
+from gi.repository import Gdk, Gio, GLib, Gtk
 
 from .. import paths
 from ..diag import format as fmt
@@ -194,6 +194,7 @@ class DiagnosticsTab:
             sw = Gtk.ScrolledWindow()
             sw.add(view)
             dlg.get_content_area().pack_start(sw, True, True, 0)
+            dlg.add_button("Copiar tudo", Gtk.ResponseType.ACCEPT)
             dlg.add_button("Abrir pasta da sessão", Gtk.ResponseType.APPLY)
             dlg.add_button("Fechar", Gtk.ResponseType.CLOSE)
             dlg.connect("response", self._on_summary_response)
@@ -204,7 +205,14 @@ class DiagnosticsTab:
         self._summary_dialog.present()
 
     def _on_summary_response(self, dlg, response):
-        if response == Gtk.ResponseType.APPLY:
+        if response == Gtk.ResponseType.ACCEPT:
+            buf = self._summary_view.get_buffer()
+            text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+            clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+            clip.set_text(text, -1)
+            clip.store()
+            self.set_status("Resumo copiado para a área de transferência.")
+        elif response == Gtk.ResponseType.APPLY:
             try:
                 Gio.AppInfo.launch_default_for_uri(Path(self.session.dir).as_uri(), None)
             except GLib.Error as exc:

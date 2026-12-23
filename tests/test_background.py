@@ -1,0 +1,200 @@
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from gpm import background as bg  # noqa: E402
+from gpm import tweaks  # noqa: E402
+
+STEAM = ("#!/usr/bin/env xdg-open\n[Desktop Entry]\nName=Steam\nName[pt_BR]=Steam\nExec=/usr/games/steam %U\n"
+         "Icon=steam\n\n[Desktop Action Store]\nName=Store\nExec=/usr/games/steam steam://store\n")
+GS_SYS = "[Desktop Entry]\nType=Application\nName=Software\nExec=gnome-software --gapplication-service\n" \
+         "Hidden=false\n\n[Desktop Action X]\nName=x\n"
+
+
+def make_run(outputs=None, calls=None):
+    """outputs: {tupla do comando: (rc, stdout)}; comando desconhecido devolve rc 1."""
+    def run(cmd, **kw):
+        if calls is not None:
+            calls.append(list(cmd))
+        rc, out = (outputs or {}).get(tuple(cmd), (1, ""))
+        return subprocess.CompletedProcess(cmd, rc, out, "")
+    return run
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.home = Path(t.name) / "home"
+        self.sys = Path(t.name) / "sys"
+        self.home.mkdir()
+        self.sys.mkdir()
+
+    def put(self, base, rel, text):
+        p = base / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        return p
+
+
+class Silent(Base):
+    def test_add_remove_main_group_only(self):
+        out = bg.add_silent(STEAM)
+        self.assertIn("Exec=/usr/games/steam -silent %U\n", out)
+        self.assertIn("Exec=/usr/games/steam steam://store\n", out)
+        self.assertTrue(out.startswith("#!/usr/bin/env xdg-open\n"))
+        self.assertEqual(bg.add_silent(out), out)   # não duplica
+        self.assertEqual(bg.remove_silent(out), STEAM)
+
+    def test_quoted_exec(self):
+        text = '[Desktop Entry]\nExec="/opt/my steam/steam" %U\n'
+        out = bg.add_silent(text)
+        self.assertEqual(out, '[Desktop Entry]\nExec="/opt/my steam/steam" -silent %U\n')
+        self.assertEqual(bg.remove_silent(out), text)
+
+    def test_apply_with_user_shortcut(self):
+        p = self.put(self.home, bg.STEAM_DESKTOP_USER, STEAM)
+        self.assertTrue(bg.steam_silent_apply(self.home, self.sys)[0])
+        self.assertIn("-silent", p.read_text())
+        self.assertEqual(bg.steam_silent_status(self.home), {"desktop": True, "autostart": None})
+        self.assertTrue(bg.steam_silent_restore(self.home)[0])
+        self.assertEqual(p.read_text(), STEAM)
+
+    def test_apply_copies_system_and_restore_deletes(self):
+        self.put(self.sys, bg.STEAM_DESKTOP_SYS, STEAM)
+        auto = self.put(self.home, bg.STEAM_AUTOSTART_USER, STEAM)
+        self.assertTrue(bg.steam_silent_apply(self.home, self.sys)[0])
+        user = self.home / bg.STEAM_DESKTOP_USER
+        self.assertTrue(bg.has_mark(user.read_text()))
+        self.assertEqual(bg.steam_silent_status(self.home), {"desktop": True, "autostart": True})
+        bg.steam_silent_restore(self.home)
+        self.assertFalse(user.exists())
+        self.assertEqual(auto.read_text(), STEAM)
+        self.assertEqual(bg.steam_silent_status(self.home), {"desktop": False, "autostart": False})
+
+    def test_apply_without_shortcut(self):
+        self.assertEqual(bg.steam_silent_apply(self.home, self.sys), (False, "atalho da Steam não encontrado"))
+
+
+class GsAutostart(Base):
+    def test_create_with_mark_and_disable(self):
+        self.put(self.sys, bg.GS_AUTOSTART_SYS, GS_SYS)
+        self.assertTrue(bg.gs_autostart_disable_apply(self.home, self.sys)[0])
+        text = (self.home / bg.GS_AUTOSTART_USER).read_text()
+        self.assertTrue(bg.gs_autostart_hidden(self.home))
+        self.assertEqual(text.count("Hidden="), 1)
+        self.assertIn("Exec=gnome-software", text)
+        self.assertTrue(bg.gs_autostart_disable_restore(self.home)[0])
+        self.assertFalse((self.home / bg.GS_AUTOSTART_USER).exists())
+
+    def test_minimal_when_no_system_file(self):
+        self.assertTrue(bg.gs_autostart_disable_apply(self.home, self.sys)[0])
+        self.assertTrue(bg.gs_autostart_hidden(self.home))
+
+    def test_refuses_unmarked_and_restore_keeps_it(self):
+        p = self.put(self.home, bg.GS_AUTOSTART_USER, "[Desktop Entry]\nHidden=true\n")
+        ok, msg = bg.gs_autostart_disable_apply(self.home, self.sys)
+        self.assertFalse(ok)
+        self.assertEqual(msg, "já existe um autostart do gnome-software criado fora do app")
+        bg.gs_autostart_disable_restore(self.home)
+        self.assertTrue(p.exists())
+        self.assertFalse(bg.gs_autostart_hidden(self.home))
+
+
+class Gamemode(Base):
+    def test_created_then_deleted(self):
+        st = {}
+        self.assertTrue(bg.gm_apply(self.home, st)[0])
+        self.assertTrue(st["background"]["gm_created_file"])
+        self.assertTrue(bg.gm_block_present(self.home))
+        self.assertTrue(bg.gm_restore(self.home, st)[0])
+        self.assertFalse((self.home / bg.GAMEMODE_INI).exists())
+        self.assertNotIn("gm_created_file", st["background"])
+
+    def test_existing_content_preserved_no_duplicate(self):
+        orig = "[general]\nrenice=10\n"
+        p = self.put(self.home, bg.GAMEMODE_INI, orig)
+        st = {}
+        bg.gm_apply(self.home, st)
+        once = p.read_text()
+        bg.gm_apply(self.home, st)
+        self.assertEqual(p.read_text(), once)
+        self.assertNotIn("gm_created_file", st.get("background", {}))
+        self.assertTrue(once.startswith(orig))
+        self.assertEqual(once.count(bg.GM_BEGIN), 1)
+        bg.gm_restore(self.home, st)
+        self.assertEqual(p.read_text(), orig)
+
+
+class GnomeSoftware(Base):
+    def test_quit_not_running_runs_nothing(self):
+        calls = []
+        ok, _ = bg.gs_quit(make_run({}, calls))
+        self.assertTrue(ok)
+        self.assertEqual(calls, [["pgrep", "-x", "gnome-software"]])
+
+    def test_quit_running(self):
+        calls = []
+        bg.gs_quit(make_run({("pgrep", "-x", "gnome-software"): (0, "123\n"),
+                             ("gnome-software", "--quit"): (0, "")}, calls))
+        self.assertIn(["gnome-software", "--quit"], calls)
+
+    def test_download_updates_parse(self):
+        key = ("gsettings", "get", "org.gnome.software", "download-updates")
+        self.assertIs(bg.gs_download_updates(make_run({key: (0, "true\n")})), True)
+        self.assertIs(bg.gs_download_updates(make_run({key: (0, "false\n")})), False)
+        self.assertIsNone(bg.gs_download_updates(make_run({key: (1, "")})))
+
+    def test_original_remembered_once(self):
+        st = {}
+        bg.remember_gs_original(st, True)
+        bg.remember_gs_original(st, False)
+        self.assertIs(bg.gs_original(st), True)
+        bg.forget_gs_original(st)
+        self.assertIsNone(bg.gs_original(st))
+
+
+class RestoreAll(Base):
+    def test_continues_after_failure(self):
+        self.put(self.home, bg.STEAM_DESKTOP_USER, bg.add_silent(STEAM))
+        st = {}
+        bg.gm_apply(self.home, st)
+        self.put(self.home, bg.GS_AUTOSTART_USER, "[Desktop Entry]\nHidden=true\nX-GPM-Managed=true\n")
+        st["background"]["gs_download_updates_original"] = True
+        run = make_run({("gsettings", "get", "org.gnome.software", "download-updates"): (0, "false\n")})
+        ok, msgs = bg.background_restore_all(self.home, run, st)   # o gsettings set falha (rc 1)
+        self.assertFalse(ok)
+        self.assertEqual(len(msgs), 4)
+        self.assertFalse(bg.gm_block_present(self.home))
+        self.assertFalse((self.home / bg.GS_AUTOSTART_USER).exists())
+        self.assertFalse(bg.steam_silent_status(self.home)["desktop"])
+        self.assertEqual(st["background"], {"gs_download_updates_original": True})   # mantido para nova tentativa
+
+
+class Summary(unittest.TestCase):
+    def test_active_summary(self):
+        status = {"background": {"gs": {"download_updates": False, "download_updates_original": True,
+                                        "autostart_hidden": True},
+                                 "steam_silent": {"desktop": True, "autostart": None}, "gm_quit_gs": True}}
+        self.assertEqual(tweaks.active_summary(status),
+                         ["gnome-software sem baixar atualizações", "gnome-software fora da sessão",
+                          "Steam abre na bandeja", "gamemode fecha o gnome-software"])
+        status["background"]["gs"]["download_updates_original"] = None
+        self.assertNotIn("gnome-software sem baixar atualizações", tweaks.active_summary(status))
+
+    def test_status_shape(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch("shutil.which", return_value=None):
+            st = bg.background_status(t, make_run(), t)
+        self.assertEqual(st["gs"], {"installed": False, "running": False, "download_updates": None,
+                                    "autostart_hidden": False})
+        self.assertFalse(st["gm_quit_gs"])
+
+
+if __name__ == "__main__":
+    unittest.main()

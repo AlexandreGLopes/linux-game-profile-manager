@@ -3,19 +3,21 @@
 Leitura sem root (gpm.tweaks.tweaks_status); toda escrita passa pelo helper root (pkexec) numa thread.
 O padrão é valer até reiniciar; 'Manter após reiniciar' grava de forma permanente.
 """
+import subprocess
 import threading
 
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import GLib, Gtk
+from gi.repository import Gio, GLib, Gtk
 
-from .. import state, tweaks
+from .. import background, state, tweaks
 from ..gpu import helper
 from ..ui.widgets import hbox, info_label, vbox
 
 INTRO = ("Ajustes do sistema (thermald, limite de potência PL1 da CPU e THP) que valem na hora, sem reiniciar. Por "
          "padrão duram até reiniciar; marque 'manter após reiniciar' para o sistema reaplicar no boot (o PL1 vale "
-         "sempre só até reiniciar). 'Restaurar tudo' desfaz tudo o que esta aba mudou.")
+         "sempre só até reiniciar). A seção 'Segundo plano' mexe só no seu usuário (sem senha) e já é permanente até "
+         "você desmarcar. 'Restaurar tudo' desfaz tudo o que esta aba mudou.")
 NO_HELPER_TIP = "Rode o install.sh (helper root não instalado)."
 OUTRO_WARN = "O thermald foi alterado fora do app (sem --adaptive). 'Restaurar' remove só o que o app criou."
 PL1_TEXT = ("O PL1 é a potência que a CPU pode sustentar por tempo longo. Alguns notebooks voltam do boot com o PL1 "
@@ -40,6 +42,28 @@ MODE_TIPS = {
                "69,6 FPS de gameplay, CPU a 3,2 GHz e 92 °C, com PROCHOT o tempo todo.",
 }
 
+BG_INTRO = ("Programas que rodam junto com o jogo e roubam CPU. Estas opções valem só para o seu usuário e não "
+            "pedem senha.")
+GS_QUIT_TIP = ("Fecha o gnome-software (loja de aplicativos). Ele volta no próximo login ou quando você abrir a loja.")
+GS_DL_TIP = "A loja continua avisando que há atualizações; só baixa quando você mandar."
+GS_AUTOSTART_TIP = ("O gnome-software só abre quando você abrir a loja. Vale a partir do próximo login; use "
+                    "'Fechar agora' para esta sessão.")
+GM_NOTE = ("Só vale para jogos abertos com gamemoderun no comando, como os perfis do app fazem quando o gamemode está "
+           "ligado. O gamemode recarrega a configuração sozinho, sem reiniciar nada.")
+STEAM_TIP = ("A Steam inicia só com o ícone na bandeja, sem abrir a biblioteca: o steamwebhelper fica mais quieto. "
+             "Vale na próxima vez que a Steam abrir.")
+STEAM_REWRITTEN = "A Steam reescreveu o atalho (atualização) e removeu o -silent. Marque de novo para reaplicar."
+STEAM_CHECKLIST = ("Lista de verificação da Steam (o app não lê nem altera a configuração da Steam):\n"
+                   "• Configurações → Interface: aceleração por GPU nas visualizações web ligada; rolagem suave "
+                   "desligada; 'Notify me about additions or changes…' desligado.\n"
+                   "• Configurações → Biblioteca: Modo de baixo desempenho ligado.\n"
+                   "• Configurações → Amigos e chat: não entrar no chat automaticamente.\n"
+                   "• Configurações → Em jogo: overlay desligado, ou a opção 'Desativar overlay da Steam' no perfil "
+                   "do jogo.\n"
+                   "• Configurações → Downloads: desativar o processamento de shaders Vulkan em segundo plano "
+                   "enquanto joga.\n"
+                   "• Feche as janelas da Steam (fica na bandeja) antes de jogar.")
+
 DEFAULT_TEMP = 85
 
 
@@ -47,6 +71,7 @@ class TweaksTab:
     def __init__(self, set_status):
         self.set_status = set_status
         self._busy = False
+        self._updating = False
         self.status = tweaks.tweaks_status()
         self.widget = Gtk.ScrolledWindow()
         self.widget.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
@@ -57,7 +82,7 @@ class TweaksTab:
         box.pack_start(info_label(INTRO), False, False, 0)
         row = hbox(8)
         self.persist_check = Gtk.CheckButton(label="Manter após reiniciar")
-        self.persist_check.set_tooltip_text("Vale para os botões Aplicar do thermald e do THP: o sistema reaplica o ajuste no boot. O PL1 vale sempre até reiniciar.")
+        self.persist_check.set_tooltip_text("Vale para os botões Aplicar do thermald e do THP: o sistema reaplica o ajuste no boot. O PL1 vale sempre até reiniciar. As opções do segundo plano já são permanentes até você desmarcar.")
         self.restore_all_btn = Gtk.Button(label="Restaurar tudo")
         self.restore_all_btn.connect("clicked", self.on_restore_all)
         row.pack_start(self.persist_check, False, False, 0)
@@ -66,7 +91,12 @@ class TweaksTab:
         self.overall_label = Gtk.Label(xalign=0)
         self.overall_label.set_line_wrap(True)
         self.overall_label.set_selectable(True)
-        box.pack_start(self.overall_label, False, False, 0)
+        overall_inner = vbox(0)
+        overall_inner.set_border_width(8)
+        overall_inner.pack_start(self.overall_label, False, False, 0)
+        overall_frame = Gtk.Frame()
+        overall_frame.add(overall_inner)
+        box.pack_start(overall_frame, False, False, 0)
 
         self.thermald_box = vbox(6)
         self.thermald_box.set_border_width(8)
@@ -84,6 +114,11 @@ class TweaksTab:
         self.thp_box.set_border_width(8)
         self._build_thp()
         box.pack_start(self._expander("THP (páginas grandes de memória)", self.thp_box), False, False, 0)
+
+        self.bg_box = vbox(6)
+        self.bg_box.set_border_width(8)
+        self._build_background()
+        box.pack_start(self._expander("Segundo plano (antes de jogar)", self.bg_box), False, False, 0)
 
         out_title = Gtk.Label(xalign=0)
         out_title.set_markup("<b>Saída dos comandos / status</b>")
@@ -197,13 +232,86 @@ class TweaksTab:
         self.thp_box.pack_start(row, False, False, 0)
         self.thp_box.pack_start(info_label(THP_TEXT), False, False, 0)
 
+    def _build_background(self):
+        bg = self.status.get("background") or {}
+        gs = bg.get("gs") or {}
+        self.bg_box.pack_start(info_label(BG_INTRO), False, False, 0)
+        self.gs_group = vbox(6)
+        self.gs_state = Gtk.Label(xalign=0)
+        self.gs_quit_btn = Gtk.Button(label="Fechar agora")
+        self.gs_quit_btn.set_tooltip_text(GS_QUIT_TIP)
+        self.gs_quit_btn.connect("clicked", self.on_gs_quit)
+        row = hbox(8)
+        row.pack_start(self.gs_state, False, False, 0)
+        row.pack_start(self.gs_quit_btn, False, False, 0)
+        self.gs_group.pack_start(row, False, False, 0)
+        self.gs_dl_check = Gtk.CheckButton(label="Não baixar atualizações sozinho")
+        self.gs_dl_check.set_tooltip_text(GS_DL_TIP)
+        self.gs_dl_check.set_no_show_all(True)
+        self.gs_dl_check.connect("toggled", self.on_gs_dl_toggled)
+        self.gs_auto_check = Gtk.CheckButton(label="Não iniciar com a sessão")
+        self.gs_auto_check.set_tooltip_text(GS_AUTOSTART_TIP)
+        self.gs_auto_check.connect("toggled", self.on_gs_auto_toggled)
+        self.gm_check = Gtk.CheckButton(label="Fechar o gnome-software ao abrir um jogo (gamemode)")
+        self.gm_check.set_tooltip_text(GM_NOTE)
+        self.gm_check.connect("toggled", self.on_gm_toggled)
+        for w in (self.gs_dl_check, self.gs_auto_check, self.gm_check):
+            self.gs_group.pack_start(w, False, False, 0)
+        self.gs_group.pack_start(info_label(GM_NOTE), False, False, 0)
+        self.gs_group.show_all()
+        self.gs_group.set_no_show_all(True)
+        self.bg_box.pack_start(self.gs_group, False, False, 0)
+
+        self.steam_check = Gtk.CheckButton(label="Abrir a Steam na bandeja (-silent)")
+        self.steam_check.set_tooltip_text(STEAM_TIP)
+        self.steam_check.connect("toggled", self.on_steam_toggled)
+        self.steam_warn = Gtk.Label(xalign=0)
+        self.steam_warn.set_line_wrap(True)
+        self.steam_warn.set_markup(f'<span foreground="#b36b00">{STEAM_REWRITTEN}</span>')
+        self.steam_warn.set_no_show_all(True)
+        self.steam_settings_btn = Gtk.Button(label="Abrir configurações da Steam")
+        self.steam_settings_btn.connect("clicked", self.on_steam_settings)
+        self.bg_box.pack_start(self.steam_check, False, False, 0)
+        self.bg_box.pack_start(self.steam_warn, False, False, 0)
+        self.bg_box.pack_start(info_label(STEAM_CHECKLIST), False, False, 0)
+        row = hbox(8)
+        row.pack_start(self.steam_settings_btn, False, False, 0)
+        self.bg_box.pack_start(row, False, False, 0)
+        self.gs_installed = bool(gs.get("installed"))
+
     # ------------------------------------------------------------ estado
+    def _refresh_background(self):
+        bg = self.status.get("background") or {}
+        gs = bg.get("gs") or {}
+        steam = bg.get("steam_silent") or {}
+        self._updating = True
+        try:
+            installed = bool(gs.get("installed"))
+            self.gs_group.set_visible(installed)
+            if installed:
+                running = bool(gs.get("running"))
+                self.gs_state.set_text("gnome-software: " + ("rodando" if running else "não está rodando"))
+                self.gs_quit_btn.set_sensitive(running)
+                dl = gs.get("download_updates")
+                self.gs_dl_check.set_visible(dl is not None)
+                self.gs_dl_check.set_active(dl is False)
+                self.gs_auto_check.set_active(bool(gs.get("autostart_hidden")))
+                self.gm_check.set_active(bool(bg.get("gm_quit_gs")))
+            self.steam_check.set_active(bool(steam.get("desktop")))
+            rewritten = bool(steam.get("applied")) and not steam.get("desktop")
+            self.steam_warn.set_visible(rewritten)
+        finally:
+            self._updating = False
+
     def refresh(self):
         """Relê o estado (sem root) e atualiza a aba inteira: rádios e combos mostram o valor ATUAL."""
         self.status = tweaks.tweaks_status()
         st = self.status
         items = tweaks.active_summary(st)
-        self.overall_label.set_text("Ajustes ativos: " + "; ".join(items) if items else "Nenhum ajuste ativo")
+        title = "<b>Ajustes ativos</b>\n"
+        self.overall_label.set_markup(
+            title + "\n".join("• " + GLib.markup_escape_text(i) for i in items) if items
+            else title + "<i>Nenhum ajuste ativo</i>")
         th = st["thermald"]
         if self.thermald_installed and th["installed"]:
             mode = th["mode"]
@@ -232,6 +340,7 @@ class TweaksTab:
                                 + ("permanente" if thp["persist"] else "até reiniciar"))
         self.enabled_combo.set_active_id(thp["enabled"])
         self.defrag_combo.set_active_id(thp["defrag"])
+        self._refresh_background()
         self._update_buttons()
 
     def _update_buttons(self):
@@ -348,7 +457,91 @@ class TweaksTab:
         self._run(f"rapl-pl1-restore {orig[0] or '-'} {orig[1] or '-'}", lambda: tweaks.rapl_pl1_restore(*orig),
                   "PL1 restaurado ao valor original deste boot.", after=self._forget_pl1)
 
+    # ------------------------------------------------------------ segundo plano (sem helper, sem pkexec)
+    def _bg_done(self, label, ok, msg):
+        self.set_status(msg if ok else f"Ajustes: {msg}")
+        self.set_output(f"$ {label}\n" + ("" if ok else "Erro: ") + msg)
+        self.refresh()
+
+    def _bg_state_action(self, label, fn):
+        """Roda fn(state_dict) -> (ok, msg) na thread principal e salva o estado."""
+        st = state.load()
+        ok, msg = fn(st)
+        if ok:
+            state.save(st)
+        self._bg_done(label, ok, msg)
+
+    def on_gs_quit(self, *_):
+        self.gs_quit_btn.set_sensitive(False)
+
+        def work():
+            ok, msg = background.gs_quit()
+            GLib.idle_add(lambda: self._bg_done("gnome-software --quit", ok, msg) or False)
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_gs_dl_toggled(self, check):
+        if self._updating:
+            return
+        if check.get_active():
+            def fn(st):
+                background.remember_gs_original(st, background.gs_download_updates())
+                return background.gs_set_download_updates(False)
+            self._bg_state_action("gsettings set org.gnome.software download-updates false", fn)
+        else:
+            def fn(st):
+                orig = background.gs_original(st)
+                ok, msg = background.gs_set_download_updates(True if orig is None else orig)
+                if ok:
+                    background.forget_gs_original(st)
+                return ok, msg
+            self._bg_state_action("gsettings set org.gnome.software download-updates (original)", fn)
+
+    def on_gs_auto_toggled(self, check):
+        if self._updating:
+            return
+        if check.get_active():
+            ok, msg = background.gs_autostart_disable_apply()
+        else:
+            ok, msg = background.gs_autostart_disable_restore()
+        self._bg_done("autostart do gnome-software", ok, msg)
+
+    def on_gm_toggled(self, check):
+        if self._updating:
+            return
+        fn = background.gm_apply if check.get_active() else background.gm_restore
+        self._bg_state_action("gamemode.ini", lambda st: fn(None, st))
+
+    def on_steam_toggled(self, check):
+        if self._updating:
+            return
+        if check.get_active():
+            def fn(st):
+                ok, msg = background.steam_silent_apply()
+                if ok:
+                    st.setdefault("background", {})["steam_silent"] = True
+                return ok, msg
+        else:
+            def fn(st):
+                ok, msg = background.steam_silent_restore()
+                if ok:
+                    (st.get("background") or {}).pop("steam_silent", None)
+                return ok, msg
+        self._bg_state_action("atalho da Steam", fn)
+
+    def on_steam_settings(self, *_):
+        try:
+            Gio.AppInfo.launch_default_for_uri("steam://open/settings", None)
+        except GLib.Error as exc:
+            self.set_status(f"Não foi possível abrir as configurações da Steam: {exc.message}")
+
     def on_restore_all(self, *_):
+        st = state.load()
+        bg_ok, bg_msgs = background.background_restore_all(None, subprocess.run, st)
+        state.save(st)
+        bg_note = "Segundo plano já desfeito (sem senha)."
+        if not bg_ok:
+            bg_note += " Falhas: " + "; ".join(bg_msgs)
+        self.set_output(bg_note)
         orig = tweaks.thp_original(state.load())
         note = ""
         if orig is None:
@@ -365,4 +558,8 @@ class TweaksTab:
             if rapl is not None:
                 self._forget_pl1()
         label = f"tweaks-restore-all {orig[0]} {orig[1]}" + (f" {rapl[0] or '-'} {rapl[1] or '-'}" if rapl else "")
-        self._run(label, lambda: tweaks.restore_all(*orig, rapl=rapl), "Tudo restaurado." + note, after=after)
+
+        def call():
+            ok, msg = tweaks.restore_all(*orig, rapl=rapl)
+            return (ok, msg) if ok else (False, f"{msg} (o segundo plano já foi desfeito)")
+        self._run(label, call, "Tudo restaurado." + note, after=after)

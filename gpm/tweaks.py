@@ -6,7 +6,7 @@ import os
 import subprocess
 import xml.etree.ElementTree as ET
 
-from . import state, sysinfo
+from . import background, state, sysinfo
 from .gpu import helper
 
 THERMALD_UNITS = ("/usr/lib/systemd/system/thermald.service", "/lib/systemd/system/thermald.service")
@@ -140,10 +140,20 @@ def rapl_status(root="/", state_dict=None):
     return out
 
 
-def tweaks_status(run=subprocess.run, root="/", state_dict=None):
+def tweaks_status(run=subprocess.run, root="/", state_dict=None, home=None):
+    """`home` padrão: o home real com root='/', senão o próprio `root` (testes não tocam o home real)."""
+    state_dict = state_dict if state_dict is not None else state.load()
+    if home is None:
+        home = None if root == "/" else root
     thp = sysinfo.thp_info(_p(root, THP_DIR))
     thp["persist"] = os.path.exists(_p(root, TMPFILES))
-    return {"thermald": thermald_status(run, root), "thp": thp, "rapl": rapl_status(root, state_dict)}
+    orig = thp_original(state_dict)
+    thp["original"] = list(orig) if orig else None
+    bg = background.background_status(home, run, root)
+    bg["gs"]["download_updates_original"] = background.gs_original(state_dict)
+    bg["steam_silent"]["applied"] = bool((state_dict.get("background") or {}).get("steam_silent"))
+    return {"thermald": thermald_status(run, root), "thp": thp, "rapl": rapl_status(root, state_dict),
+            "background": bg}
 
 
 def active_summary(status):
@@ -160,11 +170,24 @@ def active_summary(status):
     elif th.get("mode") == "outro":
         items.append("thermald alterado fora do app (sem --adaptive)")
     thp = status.get("thp") or {}
+    thp_now = f"THP enabled={thp.get('enabled')} defrag={thp.get('defrag')}"
     if thp.get("persist"):
-        items.append(f"THP enabled={thp.get('enabled')} defrag={thp.get('defrag')} (permanente)")
+        items.append(thp_now + " (permanente)")
+    elif thp.get("original") and [thp.get("enabled"), thp.get("defrag")] != list(thp["original"]):
+        items.append(thp_now + " (até reiniciar)")
     rapl = status.get("rapl") or {}
     if rapl.get("raised"):
         items.append(f"PL1 da CPU no máximo ({rapl['effective_w']:.0f} W, até reiniciar)")
+    bg = status.get("background") or {}
+    gs = bg.get("gs") or {}
+    if gs.get("download_updates") is False and gs.get("download_updates_original") is True:
+        items.append("gnome-software sem baixar atualizações")
+    if gs.get("autostart_hidden"):
+        items.append("gnome-software fora da sessão")
+    if (bg.get("steam_silent") or {}).get("desktop"):
+        items.append("Steam abre na bandeja")
+    if bg.get("gm_quit_gs"):
+        items.append("gamemode fecha o gnome-software")
     return items
 
 

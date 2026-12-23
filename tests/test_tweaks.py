@@ -18,6 +18,8 @@ XML = "<ThermalConfiguration><Platform><TripPoint><Temperature>82000</Temperatur
 
 def fake_run(active="active", enabled="enabled", execstart=ADAPTIVE):
     def run(cmd, **kw):
+        if cmd[0] != "systemctl":
+            return subprocess.CompletedProcess(cmd, 1, "", "")
         sub = cmd[1]
         out = {"is-active": active, "is-enabled": enabled, "show": execstart}[sub]
         return subprocess.CompletedProcess(cmd, 0, out + "\n", "")
@@ -39,14 +41,14 @@ class TweaksStatus(unittest.TestCase):
         p.write_text(text)
 
     def status(self, **kw):
-        return tweaks.tweaks_status(run=fake_run(**kw), root=str(self.root))
+        return tweaks.tweaks_status(run=fake_run(**kw), root=str(self.root), state_dict={})
 
     def test_padrao(self):
         st = self.status()
         th = st["thermald"]
         self.assertEqual((th["installed"], th["active"], th["enabled"], th["adaptive"], th["mode"], th["persist"]),
                          (True, True, "enabled", True, "padrao", None))
-        self.assertEqual(st["thp"], {"enabled": "madvise", "defrag": "madvise", "persist": False})
+        self.assertEqual(st["thp"], {"enabled": "madvise", "defrag": "madvise", "persist": False, "original": None})
         self.assertEqual(tweaks.active_summary(st), [])
 
     def test_no_adaptive_run(self):
@@ -88,6 +90,16 @@ class TweaksStatus(unittest.TestCase):
         th = self.status()["thermald"]
         self.assertEqual((th["installed"], th["mode"]), (False, "padrao"))
 
+    def test_thp_summary(self):
+        base = {"enabled": "always", "defrag": "madvise"}
+        f = tweaks.active_summary
+        self.assertEqual(f({"thp": {**base, "persist": False, "original": ["madvise", "madvise"]}}),
+                         ["THP enabled=always defrag=madvise (até reiniciar)"])
+        self.assertEqual(f({"thp": {**base, "persist": False, "original": ["always", "madvise"]}}), [])
+        self.assertEqual(f({"thp": {**base, "persist": False, "original": None}}), [])
+        self.assertEqual(f({"thp": {**base, "persist": True, "original": None}}),
+                         ["THP enabled=always defrag=madvise (permanente)"])
+
     def test_systemctl_missing_is_harmless(self):
         def boom(*a, **k):
             raise FileNotFoundError("systemctl")
@@ -98,7 +110,7 @@ class TweaksStatus(unittest.TestCase):
 class ThpOriginal(unittest.TestCase):
     def test_remember_does_not_overwrite(self):
         st = {"outra": 1}
-        tweaks.remember_thp_original(st, {"enabled": "madvise", "defrag": "madvise", "persist": False})
+        tweaks.remember_thp_original(st, {"enabled": "madvise", "defrag": "madvise", "persist": False, "original": None})
         tweaks.remember_thp_original(st, {"enabled": "always", "defrag": "defer", "persist": False})
         self.assertEqual(tweaks.thp_original(st), ("madvise", "madvise"))
         self.assertEqual(st["outra"], 1)
